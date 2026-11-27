@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from .network import Topology,Engine,OPS,DT
-from .monitor import Hierarchy,observe,measured
+from .monitor import Hierarchy,observe,measured,summarize_flows
 
 CLASSES=("sms_interception","location_tracking","signalling_dos","irsf","compromise")
 @dataclass(frozen=True)
@@ -48,8 +48,13 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True):
+def simulate(seed,hours=24,attack=True,profile="legacy"):
+    assert profile in ("legacy","moderate","busy","peak")
+    context=profile!="legacy"
+    scale={"legacy":1,"moderate":4,"busy":8,"peak":12}[profile]
     topo=Topology(seed);e=Engine(topo,seed+100000);h=Hierarchy(e,seed)
+    topo.context_enabled=context;e.flow_observation=context
+    if context:e.holding_rng=np.random.default_rng(seed+500000)
     rng=np.random.default_rng(seed+200000);traffic=np.random.default_rng(seed+300000)
     reports=np.random.default_rng(seed+400000)
     windows=int(hours*3600/DT);assert windows>=240
@@ -63,10 +68,11 @@ def simulate(seed,hours=24,attack=True):
     scp=[n for n in topo.ends if topo.nodes[n].role=="SCP"]
     rate={n:float(traffic.uniform(12,40)) for n in sources}
     state={n:0. for n in sources};rows=[];attempts=Counter();supported=Counter()
+    mix_rng=np.random.default_rng(seed+800000);mix={n:mix_rng.dirichlet(np.array([.48,.24,.18,.04,.06])*80) for n in sources}
     def submit(w,a,b,op,num,route_choice=None):
         # Fixed small batches. Distinct times; no attack flags in transport.
         while num>0:
-            n=min(num,4);num-=n
+            n=min(num,4*scale);num-=n
             e.at(w*DT+float(traffic.uniform(.05,DT-.1)),e.transaction,a,b,op,n,int(traffic.integers(2)) if route_choice is None else route_choice)
     def workload(w):
         incidents=active[w];by={x.node:x for x in incidents}
@@ -78,14 +84,25 @@ def simulate(seed,hours=24,attack=True):
         day=.65+.35*math.cos(2*math.pi*(w*DT/86400-.58))
         for a in sources:
             state[a]=.88*state[a]+float(traffic.normal(0,.12))
-            count=rate[a]*day*math.exp(state[a])
+            count=rate[a]*day*math.exp(state[a])*scale
             ep=by.get(a)
             if ep and ep.kind in ("campaign","burst","maintenance"):
                 count*= .25 if ep.kind=="maintenance" else 1+ep.severity
             # All service classes occur in benign traffic, including location.
-            for op,p in zip(("voice","sms","mobility","location","other"),(.48,.24,.18,.04,.06)):
-                b=int(traffic.choice([z for z in (sp+topo.external if op=="voice" else scp) if z!=a]))
-                num=int(traffic.poisson(count*p));submit(w,a,b,op,num)
+            probs=mix[a] if context else (.48,.24,.18,.04,.06)
+            if context and ep and ep.kind in ("campaign","burst"):
+                probs=np.asarray(probs)*mix_rng.lognormal(0,.45,5);probs=probs/probs.sum()
+            for op,p in zip(("voice","sms","mobility","location","other"),probs):
+                dest=[z for z in (sp+topo.external if op=="voice" else scp) if z!=a]
+                if not context:
+                    b=int(traffic.choice(dest));num=int(traffic.poisson(count*p));submit(w,a,b,op,num)
+                else:
+                    # Multiple lawful destinations per service and interval,
+                    # with variable traffic concentration and ordinary bursts.
+                    q=min(len(dest),int(mix_rng.integers(1,4)))
+                    bs=mix_rng.choice(dest,q,replace=False)
+                    amounts=mix_rng.multinomial(int(traffic.poisson(count*p)),mix_rng.dirichlet(np.ones(q)*1.5))
+                    for b,num in zip(bs,amounts):submit(w,a,int(b),op,int(num))
         for x in incidents:
             if x.kind not in CLASSES:continue
             # Defensive workload surrogates: no real SS7 exploit sequences,
@@ -107,14 +124,27 @@ def simulate(seed,hours=24,attack=True):
             a,b,choice=candidates[int(traffic.integers(len(candidates)))]
             op={"sms_interception":"sms","location_tracking":"location","irsf":"voice","signalling_dos":"other"}.get(x.kind,str(traffic.choice(("voice","sms","mobility","location","other"))))
             multiplier=70 if x.kind=="signalling_dos" else 18
-            num=int(traffic.poisson(multiplier*x.severity))
+            num=int(traffic.poisson(multiplier*x.severity*scale))
             submit(w,a,b,op,num,choice)
 
     for w in range(windows+1):
         if w<windows:workload(w)
         if w>0:
             epoch=w-1;labels={x.node:x for x in active[epoch] if x.kind in CLASSES}
-            claimed={n:claimed_report(measured(e.stats[epoch,n],np.random.default_rng(np.random.SeedSequence([seed,600,epoch,n]))),labels.get(n),reports) for n in topo.monitored}
+            claimed={}
+            for n in topo.monitored:
+                c=measured(e.stats[epoch,n],np.random.default_rng(np.random.SeedSequence([seed,600,epoch,n])))
+                if context:
+                    # Observe flow counts independently and apply the same report
+                    # distortion to all raw counts before computing summaries.
+                    flow=measured(e.flow[epoch,n],np.random.default_rng(np.random.SeedSequence([seed,601,epoch,n])))
+                    ep=labels.get(n)
+                    if ep is not None and ep.kind=="compromise" and ep.mode!="truthful":
+                        frac=.72 if ep.mode=="partial" else float(reports.uniform(.65,.97))
+                        c=Counter({k:int(round(v*frac)) for k,v in c.items()})
+                        flow=Counter({k:int(round(v*frac)) for k,v in flow.items()})
+                    c.update(summarize_flows(topo,flow));claimed[n]=c
+                else:claimed[n]=claimed_report(c,labels.get(n),reports)
             h.poll(epoch,claimed)
         e.run((w+1)*DT)
         if w>0:
@@ -125,12 +155,12 @@ def simulate(seed,hours=24,attack=True):
                 rows.append(row)
             # One epoch is final after its end; no future leakage in observations.
             for n in topo.nodes:
-                e.stats.pop((epoch,n),None);e.tap.pop((epoch,n),None)
+                e.stats.pop((epoch,n),None);e.tap.pop((epoch,n),None);e.flow.pop((epoch,n),None)
     df=pd.DataFrame(rows).sort_values(["nid","t"]).reset_index(drop=True)
     assert not df.duplicated(["nid","t"]).any()
     for x in eps:
         if x.kind in CLASSES:assert (df.episode==x.id).sum()==x.stop-x.start
-    metrics={"seed":seed,"hours":hours,"polls":h.issued,"received":h.received,
+    metrics={"seed":seed,"hours":hours,"profile":profile,"traffic_scale":scale,"polls":h.issued,"received":h.received,
              "management_bytes":h.management_bytes,"scenario_windows":dict(attempts),"supported_windows":dict(supported),"drops":dict(e.drops),"sent_hops":dict(e.sent),
              "kie_wire_bytes":sum(v for (k,c),v in e.bits.items() if c=="kie")/8,
              "max_kie_util":max((e.bits[k,"kie"]/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0),
@@ -139,8 +169,8 @@ def simulate(seed,hours=24,attack=True):
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--seed",type=int,required=True);p.add_argument("--hours",type=int,default=24)
-    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");a=p.parse_args()
-    d,e,m=simulate(a.seed,a.hours,not a.benign);a.output.mkdir(parents=True,exist_ok=True)
+    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");a=p.parse_args()
+    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile);a.output.mkdir(parents=True,exist_ok=True)
     d.to_pickle(a.output/"observed.pkl");(a.output/"truth.json").write_text(json.dumps([asdict(x) for x in e]))
     (a.output/"transport.json").write_text(json.dumps(m,indent=2));print(m,flush=True)
 if __name__=="__main__":main()

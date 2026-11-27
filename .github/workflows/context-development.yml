@@ -1,0 +1,111 @@
+name: SS7 v0.5 flow context and load profiles
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/context-development.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 35001, profile: moderate}
+          - {seed: 35002, profile: busy}
+          - {seed: 35003, profile: peak}
+          - {seed: 35004, profile: busy}
+          - {seed: 35101, profile: moderate}
+          - {seed: 35102, profile: busy}
+          - {seed: 35103, profile: peak}
+          - {seed: 35104, profile: busy}
+          - {seed: 35201, profile: moderate}
+          - {seed: 35202, profile: busy}
+          - {seed: 35203, profile: peak}
+          - {seed: 35204, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+          retention-days: 7
+  train:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [local,base,context]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: world-350*
+          path: results/worlds
+      - run: python -u -m ss7lab.context_development train --root results/worlds --arm ${{ matrix.arm }} --output results/trained
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.arm }}
+          path: results/trained
+  evaluate:
+    needs: train
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: world-35[12]*
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          name: local
+          path: results/models/local
+      - uses: actions/download-artifact@v4
+        with:
+          name: base
+          path: results/models/base
+      - uses: actions/download-artifact@v4
+        with:
+          name: context
+          path: results/models/context
+      - run: python -u -m ss7lab.context_development evaluate --root results/worlds --models results/models --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: context-summary
+          path: results/summary

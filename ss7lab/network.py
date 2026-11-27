@@ -62,6 +62,8 @@ class Engine:
         self.free=defaultdict(float);self.failed=frozenset()
         self.stats=defaultdict(Counter);self.tap=defaultdict(Counter)
         self.bits=Counter();self.drops=Counter();self.sent=Counter()
+        self.flow_observation=False;self.flow=defaultdict(Counter)
+        self.holding_rng=None
     def at(self,t,fn,*args):
         assert t>=self.now-1e-8
         heapq.heappush(self.events,(t,next(self.serial),fn,args))
@@ -109,6 +111,11 @@ class Engine:
             self.count(u,("out",v,op),count);self.count(v,("in",u,op),count)
             self.tap[epoch,u][("out",v,op)]+=count
             self.tap[epoch,v][("in",u,op)]+=count
+            if self.flow_observation:
+                # Endpoint identities available in the abstract signaling envelope.
+                # Only successful observed hops; no scenario or ground-truth fields.
+                for n,d in ((u,"out"),(v,"in")):
+                    self.flow[epoch,n][d,op,path[0],path[-1]]+=count
             if i==0:self.count(u,("origin",op),count)
             if i==len(path)-2:self.count(v,("term",op),count)
             if i>0:self.count(u,("relay",op),count)
@@ -126,6 +133,8 @@ class Engine:
             def next_stage(ok):
                 if ok:
                     lag=0.15 if op in ("voice","intl_voice") and i==2 else .01
+                    if self.holding_rng is not None and op in ("voice","intl_voice") and i==2:
+                        lag=float(np.clip(self.holding_rng.lognormal(np.log(70.),.8),5.,600.))
                     self.at(self.now+lag,step,i+1)
                 else:self.count(a,("timeout",op),n)
             self.send(u,v,op,n,size,next_stage,choice=choice)

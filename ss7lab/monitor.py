@@ -4,13 +4,41 @@ from collections import Counter
 import numpy as np
 from .network import OPS,DT
 
+CONTEXT_FIELDS=("pairs","sources","destinations","top_share","entropy","external_share")
+
 def schema(topo,n):
-    return tuple((d,p,o) for d in ("in","out") for p in sorted(topo.adj[n]) for o in OPS)+tuple((d,o) for d in ("origin","term","relay","begin","complete","timeout") for o in OPS)+(("drop",),)
+    base=tuple((d,p,o) for d in ("in","out") for p in sorted(topo.adj[n]) for o in OPS)+tuple((d,o) for d in ("origin","term","relay","begin","complete","timeout") for o in OPS)+(("drop",),)
+    if getattr(topo,"context_enabled",False):
+        base+=tuple(("context",d,op,f) for d in ("in","out") for op in OPS for f in CONTEXT_FIELDS)
+    return base
 
 def measured(c,rng,miss=.006,extra=.003):
     """Independent counter observation, no access to episode labels."""
     return Counter({k:int(rng.binomial(int(v),1-miss)+rng.poisson(extra*int(v)))
                     for k,v in c.items() if v>0})
+
+def summarize_flows(topo,flow):
+    """Fixed-size summaries of observed abstract endpoint pairs, no IDs on wire.
+
+    Ratios and Shannon entropy (bits) encoded as integers / 10000.
+    The input is the agent's measurement, not simulator truth.
+    """
+    out=Counter()
+    groups={}
+    for (d,op,a,b),v in flow.items():
+        if v>0:groups.setdefault((d,op),Counter())[a,b]+=v
+    for (d,op),c in groups.items():
+        total=sum(c.values());p=np.array(list(c.values()),float)/total
+        vals=(len(c),len({a for a,b in c}),len({b for a,b in c}),
+              round(10000*float(p.max())),round(10000*float(-(p*np.log2(p)).sum())),
+              round(10000*sum(v for (a,b),v in c.items() if a in topo.external or b in topo.external)/total))
+        for f,v in zip(CONTEXT_FIELDS,vals):out["context",d,op,f]=int(v)
+    return out
+
+def context_features(c):
+    return {"context_"+d+"_"+op+"_"+f: math.log1p(c["context",d,op,f]) if f in ("pairs","sources","destinations")
+            else c["context",d,op,f]/10000.
+            for d in ("in","out") for op in OPS for f in CONTEXT_FIELDS}
 
 def key(seed,n):return hashlib.sha256(f"synthetic:{seed}:{n}".encode()).digest()
 
@@ -115,10 +143,12 @@ def observe(h,epoch,include_tap=True):
     for n in topo.monitored:
         row={"nid":n,"role":topo.nodes[n].role}
         row.update({"local_"+k:v for k,v in features(h.local[n]).items()})
+        if getattr(topo,"context_enabled",False):row.update({"local_"+k:v for k,v in context_features(h.local[n]).items()})
         stamp,c=h.last.get(n,(-1,Counter()))
         row["kie_age"]=epoch-stamp if stamp>=0 else np.nan
         row["kie_received"]=int(n in h.fresh);row["kie_rtt"]=h.rtt.get(n,np.nan)
         row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in features(c).items()})
+        if getattr(topo,"context_enabled",False):row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in context_features(c).items()})
         for op in OPS:
             diffs=[];taps=[];ta=tb=tgap=0
             for p in topo.adj[n]:
