@@ -1,0 +1,181 @@
+name: SS7 v0.8 sequential change evidence
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sequential-development.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  train:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [local,hierarchy]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          pattern: world-350*
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          pattern: world-360*
+          path: results/worlds
+      - run: python -u -m ss7lab.sequential_development train --root results/worlds --arm ${{ matrix.arm }} --output results/trained
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seq-${{ matrix.arm }}
+          path: results/trained
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 38101, profile: moderate}
+          - {seed: 38102, profile: busy}
+          - {seed: 38103, profile: peak}
+          - {seed: 38104, profile: busy}
+          - {seed: 38201, profile: moderate}
+          - {seed: 38202, profile: busy}
+          - {seed: 38203, profile: peak}
+          - {seed: 38204, profile: busy}
+          - {seed: 38205, profile: moderate}
+          - {seed: 38206, profile: busy}
+          - {seed: 38207, profile: peak}
+          - {seed: 38208, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+          retention-days: 7
+  score:
+    needs: [train,worlds]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [38101,38102,38103,38104,38201,38202,38203,38204,38205,38206,38207,38208]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/worlds/world-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - uses: actions/download-artifact@v4
+        with:
+          name: seq-local
+          path: results/seq/local
+      - uses: actions/download-artifact@v4
+        with:
+          name: seq-hierarchy
+          path: results/seq/hierarchy
+      - run: python -u -m ss7lab.sequential_development score --root results/worlds --seed ${{ matrix.seed }} --frozen results/frozen --models results/models --prior results/prior --seqmodels results/seq --output results/score-${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: score-${{ matrix.seed }}
+          path: results/score-${{ matrix.seed }}
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: score-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - run: python -u -m ss7lab.sequential_development evaluate --root results/scores --prior results/prior --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sequential-summary
+          path: results/summary
