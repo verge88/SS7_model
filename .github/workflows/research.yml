@@ -1,4 +1,4 @@
-name: SS7 independent model and detector benchmark
+name: SS7 v0.2 observed route and consensus benchmark
 on:
   push:
     branches: [main]
@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        seed: [31001,31002,31003,31004,31101,31102,31103,31104,31201,31202,31203,31204]
+        seed: [32001,32002,32003,32004,32101,32102,32103,32104,32201,32202,32203,32204]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -57,7 +57,7 @@ jobs:
       - run: pip install -r requirements.txt
       - uses: actions/download-artifact@v4
         with:
-          pattern: world-310*
+          pattern: world-320*
           path: results/worlds
       - run: python -u -m ss7lab.detectors train --root results/worlds --output results/trained
       - uses: actions/upload-artifact@v4
@@ -76,7 +76,7 @@ jobs:
       - run: pip install -r requirements.txt
       - uses: actions/download-artifact@v4
         with:
-          pattern: world-31[12]*
+          pattern: world-32[12]*
           path: results/worlds
       - uses: actions/download-artifact@v4
         with:

@@ -3,7 +3,7 @@ from collections import Counter
 import numpy as np
 import pandas as pd
 from ss7lab.network import Topology,Engine
-from ss7lab.monitor import Hierarchy,encode,decode,key,schema
+from ss7lab.monitor import Hierarchy,encode,decode,key,schema,peer_evidence,measured
 from ss7lab.detectors import confirmation,cut,alarms,columns,TRAIN,CAL,TEST
 from ss7lab.simulator import schedule,CLASSES,claimed_report
 class TestModel(unittest.TestCase):
@@ -35,6 +35,17 @@ class TestModel(unittest.TestCase):
         self.assertEqual(cut([.2,.3,.3],0,1),.3)
         self.assertEqual(len(set(TRAIN+CAL+TEST)),len(TRAIN+CAL+TEST))
         self.assertEqual(columns(pd.DataFrame(columns=["local_x","attack","mode","severity","episode","tap_x"]),"local"),["local_x"])
+    def test_peer_evidence(self):
+        t=Topology(7);n=t.ends[0];ps=sorted(t.adj[n])
+        fresh={n:Counter()}
+        for p in ps:
+            fresh[p]=Counter({("in",n,"sms"):100})
+            fresh[n]["out",p,"sms"]=70
+        v=peer_evidence(n,t,fresh,"sms")
+        self.assertGreater(v[1],0);self.assertEqual(v[3],1.)
+        self.assertEqual(v[6],len(ps))
+        self.assertTrue(np.isnan(peer_evidence(n,t,{},"sms")[0]))
+        self.assertEqual(measured(Counter(),np.random.default_rng(1)),Counter())
     def test_schedule(self):
         t=Topology(7);e=schedule(t,np.random.default_rng(7),2880)
         self.assertEqual(set(x.kind for x in e if x.kind in CLASSES),set(CLASSES))

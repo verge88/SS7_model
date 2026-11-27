@@ -9,16 +9,16 @@ from sklearn.impute import SimpleImputer
 from sklearn.pipeline import make_pipeline
 from sklearn.metrics import roc_auc_score,average_precision_score
 from .simulator import CLASSES
-TRAIN=(31001,31002,31003,31004)
-CAL=(31101,31102,31103,31104)
-TEST=(31201,31202,31203,31204)
+TRAIN=(32001,32002,32003,32004)
+CAL=(32101,32102,32103,32104)
+TEST=(32201,32202,32203,32204)
 RAW=20.;NOTICE=2.;WARM=40;PERSIST=3;COOLDOWN=20
-MODELS=("local_rf","hierarchy_rf","hierarchy_hgb","hierarchy_special","hierarchy_tap_special","hierarchy_if")
+MODELS=("local_rf","hierarchy_special","hierarchy_consensus_special","hierarchy_tap_special")
 def groups(d):
     return (d.nid.ne(d.nid.shift())|d.t.ne(d.t.shift()+1)).cumsum()
 def prepare(d):
     d=d.sort_values(["nid","t"]).reset_index(drop=True).copy();g=groups(d);f={}
-    for c in [c for c in d if c.startswith(("local_","reported_","peer_","tap_")) and ("log_" in c or "_location" in c or "_voice" in c or "_sms" in c or c.startswith(("peer_","tap_")))]:
+    for c in [c for c in d if c.startswith(("local_","reported_","peer_","tap_")) and ("log_" in c or "_location" in c or "_voice" in c or "_sms" in c or c.startswith(("peer_weighted_","peer_signed_","peer_strength_","tap_weighted_","tap_signed_")))]:
         x=d[c]
         for w in (10,60):
             m=x.groupby(g).transform(lambda s:s.shift(1).rolling(w,min_periods=5).mean())
@@ -30,6 +30,7 @@ def columns(d,arm):
     prefix=("local_","role_") if arm=="local" else ("reported_","peer_","kie_","zone_","role_")
     if arm=="hierarchy_tap":prefix+=("tap_",)
     c=[x for x in d if x.startswith(prefix)]
+    if arm=="hierarchy":c=[x for x in c if not x.startswith(tuple("peer_"+k+"_" for k in ("weighted","signed","strength","positive_fraction","negative_fraction","median","edges","volume")))]
     assert c and not set(c)&{"seed","t","nid","episode","attack","mode","severity"}
     return c
 def load(root,seed):return prepare(pd.read_pickle(root/f"world-{seed}"/"observed.pkl"))
@@ -42,7 +43,7 @@ def fit(root,out):
         d.append(q.iloc[ix])
     d=pd.concat(d,ignore_index=True);models={}
     for name in MODELS:
-        arm="local" if name.startswith("local") else "hierarchy_tap" if "_tap_" in name else "hierarchy"
+        arm="local" if name.startswith("local") else "hierarchy_tap" if "_tap_" in name else "hierarchy_consensus" if "_consensus_" in name else "hierarchy"
         c=columns(d,arm);x=d[c].to_numpy(dtype=np.float32);models[name]={}
         for h in CLASSES if name.endswith("_special") else ("all",):
             y=(d.attack!="normal").to_numpy(int) if h=="all" else (d.attack==h).to_numpy(int)
@@ -152,7 +153,7 @@ def evaluate(root,models,out):
     comp=e[e.attack=="compromise"].groupby(["model","role","mode"]).detected.agg(["count","sum","mean"]).reset_index()
     for n,q in (("summary",summary),("by_attack",by),("metrics",m),("calibration",pd.DataFrame(calrows)),("episodes",e),("alarms",pd.DataFrame(alarmlist)),("transport",trans),("compromise",comp)):q.to_csv(out/(n+".csv"),index=False)
     (out/"protocol.json").write_text(json.dumps(dict(train=TRAIN,cal=CAL,test=TEST,raw=RAW,notice=NOTICE,persistence=PERSIST,cooldown=COOLDOWN),indent=2))
-    print("SUMMARY\n",summary.to_string(index=False),"\nBY ATTACK\n",by.to_string(index=False),"\nTRANSPORT\n",trans.to_string(index=False),flush=True)
+    print("SUMMARY\n",summary.to_string(index=False),"\nBY ATTACK\n",by.to_string(index=False),"\nCOMPROMISE\n",comp.to_string(index=False),"\nTRANSPORT\n",trans.to_string(index=False),flush=True)
 def main():
     p=argparse.ArgumentParser();p.add_argument("mode",choices=("train","evaluate"));p.add_argument("--root",type=Path,required=True);p.add_argument("--models",type=Path);p.add_argument("--output",type=Path,required=True);a=p.parse_args()
     a.output.mkdir(parents=True,exist_ok=True)

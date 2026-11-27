@@ -7,6 +7,11 @@ from .network import OPS,DT
 def schema(topo,n):
     return tuple((d,p,o) for d in ("in","out") for p in sorted(topo.adj[n]) for o in OPS)+tuple((d,o) for d in ("origin","term","relay","begin","complete","timeout") for o in OPS)+(("drop",),)
 
+def measured(c,rng,miss=.006,extra=.003):
+    """Independent counter observation, no access to episode labels."""
+    return Counter({k:int(rng.binomial(int(v),1-miss)+rng.poisson(extra*int(v)))
+                    for k,v in c.items() if v>0})
+
 def key(seed,n):return hashlib.sha256(f"synthetic:{seed}:{n}".encode()).digest()
 
 def encode(topo,n,epoch,c,k):
@@ -76,8 +81,37 @@ def features(c):
 def residual(a,b):
     return abs(a-b)/max(a+b,1)
 
+def peer_evidence(n,topo,fresh,op):
+    """Count-aware, directional evidence from independent neighbors.
+    Residuals are symmetric at a single edge; corroboration across edges
+    supplies attribution evidence, not proof of which endpoint is wrong.
+    """
+    if n not in fresh:return [np.nan]*6+[0.,0.]
+    c=fresh[n];a=[];b=[];edges=[]
+    for p in topo.adj[n]:
+        if p not in fresh:continue
+        aa=bb=0
+        for d,opp in (("in","out"),("out","in")):
+            x=c[d,p,op];y=fresh[p][opp,n,op];a.append(x);b.append(y);aa+=x;bb+=y
+        if aa+bb>=10:edges.append((bb-aa)/max(aa+bb,1))
+    if not a:return [np.nan]*6+[0.,0.]
+    a=np.asarray(a,float);b=np.asarray(b,float);total=float((a+b).sum());gap=b-a
+    # Noise-normalized difference; no train/test or label-dependent quantities.
+    signed=float(gap.sum()/math.sqrt(1+.02*total))
+    return [float(np.abs(gap).sum()/max(total,1)),signed,
+        float(np.max(np.abs(gap)/np.sqrt(1+.02*(a+b)))),
+        float(np.mean(np.asarray(edges)>.05)) if edges else np.nan,
+        float(np.mean(np.asarray(edges)<-.05)) if edges else np.nan,
+        float(np.median(edges)) if edges else np.nan,float(len(edges)),math.log1p(total)]
+
 def observe(h,epoch,include_tap=True):
     topo=h.e.topo;out=[]
+    # Independent, imperfect tap observations, restricted to an explicitly
+    # privileged experimental arm; not used by the ordinary hierarchy.
+    observed_tap={n:measured(h.e.tap[epoch,n],np.random.default_rng(
+        np.random.SeedSequence([h.seed,700,epoch,n])),miss=.012,extra=.005)
+        for n in topo.monitored} if include_tap else {}
+    names=("weighted","signed","strength","positive_fraction","negative_fraction","median","edges","volume")
     for n in topo.monitored:
         row={"nid":n,"role":topo.nodes[n].role}
         row.update({"local_"+k:v for k,v in features(h.local[n]).items()})
@@ -86,7 +120,7 @@ def observe(h,epoch,include_tap=True):
         row["kie_received"]=int(n in h.fresh);row["kie_rtt"]=h.rtt.get(n,np.nan)
         row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in features(c).items()})
         for op in OPS:
-            diffs=[];taps=[]
+            diffs=[];taps=[];ta=tb=tgap=0
             for p in topo.adj[n]:
                 for d,opp in (("in","out"),("out","in")):
                     if n not in h.fresh:continue
@@ -94,10 +128,15 @@ def observe(h,epoch,include_tap=True):
                     if p in h.fresh:
                         b=h.fresh[p][opp,n,op];diffs.append(residual(a,b))
                     if include_tap:
-                        b=h.e.tap[epoch,n][d,p,op];taps.append(residual(a,b))
+                        b=observed_tap[n][d,p,op];taps.append(residual(a,b))
+                        ta+=a;tb+=b;tgap+=abs(a-b)
             row["peer_"+op]=max(diffs,default=np.nan)
             row["peer_support_"+op]=len(diffs)
+            for k,v in zip(names,peer_evidence(n,topo,h.fresh,op)):
+                row["peer_"+k+"_"+op]=v
             row["tap_"+op]=max(taps,default=np.nan)
+            row["tap_weighted_"+op]=tgap/max(ta+tb,1) if taps else np.nan
+            row["tap_signed_"+op]=(tb-ta)/math.sqrt(1+.02*(ta+tb)) if taps else np.nan
         peers=[features(h.fresh[p])["log_in"] for p in h.fresh if p!=n and topo.nodes[p].zone==topo.nodes[n].zone and topo.nodes[p].role==topo.nodes[n].role]
         row["zone_in"]=features(c)["log_in"]-np.median(peers) if peers and n in h.fresh else np.nan
         out.append(row)

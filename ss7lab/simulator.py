@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from .network import Topology,Engine,OPS,DT
-from .monitor import Hierarchy,observe
+from .monitor import Hierarchy,observe,measured
 
 CLASSES=("sms_interception","location_tracking","signalling_dos","irsf","compromise")
 @dataclass(frozen=True)
@@ -62,12 +62,12 @@ def simulate(seed,hours=24,attack=True):
     sp=[n for n in topo.ends if topo.nodes[n].role=="SP"]
     scp=[n for n in topo.ends if topo.nodes[n].role=="SCP"]
     rate={n:float(traffic.uniform(12,40)) for n in sources}
-    state={n:0. for n in sources};rows=[]
-    def submit(w,a,b,op,num):
+    state={n:0. for n in sources};rows=[];attempts=Counter();supported=Counter()
+    def submit(w,a,b,op,num,route_choice=None):
         # Fixed small batches. Distinct times; no attack flags in transport.
         while num>0:
             n=min(num,4);num-=n
-            e.at(w*DT+float(traffic.uniform(.05,DT-.1)),e.transaction,a,b,op,n,int(traffic.integers(2)))
+            e.at(w*DT+float(traffic.uniform(.05,DT-.1)),e.transaction,a,b,op,n,int(traffic.integers(2)) if route_choice is None else route_choice)
     def workload(w):
         incidents=active[w];by={x.node:x for x in incidents}
         failed=set()
@@ -83,7 +83,7 @@ def simulate(seed,hours=24,attack=True):
             if ep and ep.kind in ("campaign","burst","maintenance"):
                 count*= .25 if ep.kind=="maintenance" else 1+ep.severity
             # All service classes occur in benign traffic, including location.
-            for op,p in zip(OPS,(.48,.24,.18,.04,.06)):
+            for op,p in zip(("voice","sms","mobility","location","other"),(.48,.24,.18,.04,.06)):
                 b=int(traffic.choice([z for z in (sp+topo.external if op=="voice" else scp) if z!=a]))
                 num=int(traffic.poisson(count*p));submit(w,a,b,op,num)
         for x in incidents:
@@ -93,19 +93,28 @@ def simulate(seed,hours=24,attack=True):
             candidates=[]
             for a in sources:
                 for b in sp+scp+topo.external:
-                    if a!=b and x.node in topo.path(a,b,e.failed):
-                        candidates.append((a,b))
+                    if a==b:continue
+                    # Keep ordinary traffic endpoint semantics. Fraud surrogate
+                    # is an international voice load, not a real fraud procedure.
+                    if x.kind=="irsf" and not (a in topo.external or b in topo.external):continue
+                    if x.kind in ("sms_interception","location_tracking") and b not in scp:continue
+                    for choice in (0,1):
+                        if x.node in topo.path(a,b,e.failed,choice):
+                            candidates.append((a,b,choice))
+            attempts[x.kind]+=1
             if not candidates:continue
-            a,b=candidates[int(traffic.integers(len(candidates)))]
-            op={"sms_interception":"sms","location_tracking":"location","irsf":"voice","signalling_dos":"other"}.get(x.kind,str(traffic.choice(OPS)))
+            supported[x.kind]+=1
+            a,b,choice=candidates[int(traffic.integers(len(candidates)))]
+            op={"sms_interception":"sms","location_tracking":"location","irsf":"voice","signalling_dos":"other"}.get(x.kind,str(traffic.choice(("voice","sms","mobility","location","other"))))
             multiplier=70 if x.kind=="signalling_dos" else 18
             num=int(traffic.poisson(multiplier*x.severity))
-            submit(w,a,b,op,num)
+            submit(w,a,b,op,num,choice)
+
     for w in range(windows+1):
         if w<windows:workload(w)
         if w>0:
             epoch=w-1;labels={x.node:x for x in active[epoch] if x.kind in CLASSES}
-            claimed={n:claimed_report(e.stats[epoch,n],labels.get(n),reports) for n in topo.monitored}
+            claimed={n:claimed_report(measured(e.stats[epoch,n],np.random.default_rng(np.random.SeedSequence([seed,600,epoch,n]))),labels.get(n),reports) for n in topo.monitored}
             h.poll(epoch,claimed)
         e.run((w+1)*DT)
         if w>0:
@@ -122,7 +131,7 @@ def simulate(seed,hours=24,attack=True):
     for x in eps:
         if x.kind in CLASSES:assert (df.episode==x.id).sum()==x.stop-x.start
     metrics={"seed":seed,"hours":hours,"polls":h.issued,"received":h.received,
-             "management_bytes":h.management_bytes,"drops":dict(e.drops),"sent_hops":dict(e.sent),
+             "management_bytes":h.management_bytes,"scenario_windows":dict(attempts),"supported_windows":dict(supported),"drops":dict(e.drops),"sent_hops":dict(e.sent),
              "kie_wire_bytes":sum(v for (k,c),v in e.bits.items() if c=="kie")/8,
              "max_kie_util":max((e.bits[k,"kie"]/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0),
              "max_total_util":max((sum(e.bits[k,c] for c in ("kie","data"))/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0)}

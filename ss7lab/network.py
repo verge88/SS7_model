@@ -4,7 +4,7 @@ from collections import defaultdict, Counter, deque
 import heapq, itertools, math
 import numpy as np
 
-OPS=("voice","sms","mobility","location","other")
+OPS=("voice","intl_voice","sms","mobility","location","other")
 DT=30.
 @dataclass(frozen=True)
 class Node:
@@ -114,16 +114,18 @@ class Engine:
             if i>0:self.count(u,("relay",op),count)
         self._hop(path,i+1,op,count,size,done,kind)
     def transaction(self,a,b,op,n,choice=0):
+        # International class follows endpoint domain, not scenario labels.
+        if op in ("voice","intl_voice") and (a in self.topo.external or b in self.topo.external):op="intl_voice"
         # Symbolic ISUP setup/answer/release or TCAP request/result.
         # Subsequent stages exist only after preceding delivery, not as independent Poisson messages.
-        stages=[(a,b,90),(b,a,60),(b,a,55),(a,b,60),(b,a,45)] if op=="voice" else [(a,b,105),(b,a,120)]
+        stages=[(a,b,90),(b,a,60),(b,a,55),(a,b,60),(b,a,45)] if op in ("voice","intl_voice") else [(a,b,105),(b,a,120)]
         def step(i):
             if i==len(stages):
                 self.count(a,("complete",op),n);return
             u,v,size=stages[i]
             def next_stage(ok):
                 if ok:
-                    lag=0.15 if op=="voice" and i==2 else .01
+                    lag=0.15 if op in ("voice","intl_voice") and i==2 else .01
                     self.at(self.now+lag,step,i+1)
                 else:self.count(a,("timeout",op),n)
             self.send(u,v,op,n,size,next_stage,choice=choice)
