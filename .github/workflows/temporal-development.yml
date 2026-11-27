@@ -1,0 +1,97 @@
+name: SS7 v0.3 independent temporal behavior channel
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/temporal-development.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46057182490
+          github-token: ${{ github.token }}
+          pattern: world-320*
+          path: results/worlds
+      - run: python -u -m ss7lab.temporal_development train --root results/worlds --output results/trained
+      - uses: actions/upload-artifact@v4
+        with:
+          name: temporal-trained
+          path: results/trained
+  test-worlds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [33201,33202,33203,33204]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+          retention-days: 7
+  evaluate:
+    needs: [train,test-worlds]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46057182490
+          github-token: ${{ github.token }}
+          pattern: world-321*
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46057182490
+          github-token: ${{ github.token }}
+          name: trained
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46060056057
+          github-token: ${{ github.token }}
+          name: ss7-calibration-recovery
+          path: results/prior
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: world-332*
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          name: temporal-trained
+          path: results/trained
+      - run: python -u -m ss7lab.temporal_development evaluate --root results/worlds --frozen results/frozen --models results/trained --prior results/prior --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: temporal-summary
+          path: results/summary
