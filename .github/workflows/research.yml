@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths: ['ss7lab/**','tests/**','requirements.txt','.github/workflows/research.yml']
   workflow_dispatch:
+concurrency:
+  group: independent-ss7-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 env:

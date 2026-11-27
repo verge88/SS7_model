@@ -85,18 +85,36 @@ def cut(x,budget,days):
     return float(x[max(0,len(x)-n-1)]) if n<len(x) else float(np.nextafter(x[0],-np.inf))
 def calibrate(frames,ss):
     heads=list(ss[0]);k=len(heads);cuts={}
+    days=sum(duration(d) for d in frames)
     for h in heads:
-        candidates=[]
+        # Allocate raw windows per world; pool notification counts across
+        # independent calibration worlds to avoid rounding each head to zero.
+        raw=[];peaks=[]
         for d,p in zip(frames,ss):
             neg=d.episode.to_numpy()<0
-            candidates.append(cut(p[h][neg],RAW/k,duration(d)))
+            raw.append(cut(p[h][neg],RAW/k,duration(d)))
             z=confirmation(d,np.where(neg,p[h],-np.inf))
             q=pd.DataFrame({"n":d.nid,"bin":d.t//COOLDOWN,"z":z}).groupby(["n","bin"]).z.max().to_numpy()
-            finite=q[np.isfinite(q)]
-            if len(finite):candidates.append(cut(finite,NOTICE/k,duration(d)))
-        cuts[h]=max(candidates)
-    # Strict raw-score thresholds, no saturated empirical ranks.
-    return cuts
+            peaks.extend(q[np.isfinite(q)])
+        cuts[h]=max(raw+[cut(peaks,NOTICE/k,days)] if peaks else raw)
+    # Check actual fused confirmation on each reference. A mixed-label
+    # confirmation is conservatively counted as a false notification.
+    # Raise the responsible head only when the system-level budget is exceeded.
+    for _ in range(1000):
+        offenders=[]
+        for d,p in zip(frames,ss):
+            margin={h:p[h]-cuts[h] for h in heads};ids=d.episode.to_numpy()
+            a=alarms(d,margin);bad=[]
+            for i,h in a:
+                block=ids[i-PERSIST+1:i+1]
+                if not ((block==block[-1]).all() and block[-1]>=0):
+                    strength=float(np.min(p[h][i-PERSIST+1:i+1]))
+                    bad.append((strength-cuts[h],h,strength))
+            if len(bad)>NOTICE*duration(d)+1e-8:offenders.extend(bad)
+        if not offenders:return cuts
+        _,h,x=min(offenders,key=lambda q:(q[0],q[1]))
+        cuts[h]=max(cuts[h],x)
+    raise RuntimeError("joint notification calibration did not converge")
 def measure(d,p,cuts,name,seed):
     margin={h:p[h]-cuts[h] for h in p};u=np.maximum.reduce(list(margin.values()))
     y=d.episode.to_numpy()>=0;ids=d.episode.to_numpy();hits={};false=0;mixed=0;alarmlist=[]
@@ -111,7 +129,7 @@ def measure(d,p,cuts,name,seed):
         hit=hits.get(eid);cls=g.attack.iloc[0]
         eps.append(dict(seed=seed,model=name,episode=int(eid),attack=cls,role=g.role.iloc[0],mode=g["mode"].iloc[0],severity=float(g.severity.iloc[0]),detected=int(hit is not None),typed=int(hit is not None and hit[1]==cls),delay_s=float((hit[0]-g.t.min()+2)*30) if hit else np.nan))
     days=duration(d);raw=int(((u>0)&~y).sum());r=sum(x["detected"] for x in eps)
-    m=dict(seed=seed,model=name,episodes=len(eps),detected=r,recall=r/len(eps),raw_day=raw/days,notice_day=false/days,mixed=mixed,fpr=raw/(~y).sum(),auc=roc_auc_score(y,u),ap=average_precision_score(y,u),budget_ok=int(raw/days<=RAW and false/days<=NOTICE))
+    m=dict(seed=seed,model=name,episodes=len(eps),detected=r,recall=r/len(eps),raw_day=raw/days,notice_day=(false+mixed)/days,mixed=mixed,fpr=raw/(~y).sum(),auc=roc_auc_score(y,u),ap=average_precision_score(y,u),budget_ok=int(raw/days<=RAW and (false+mixed)/days<=NOTICE))
     return m,eps,alarmlist
 def evaluate(root,models,out):
     model=joblib.load(models/"models.joblib");cal=[load(root,s) for s in CAL]
@@ -120,6 +138,7 @@ def evaluate(root,models,out):
     rows=[];episodes=[];alarmlist=[];calrows=[]
     for seed,d in zip(CAL,cal):
         for n,h in model.items():calrows.append(measure(d,score(d,h),thresholds[n],n,seed)[0])
+    assert all(x["budget_ok"] for x in calrows),"calibration budget verification failed"
     del cal
     for seed in TEST:
         d=load(root,seed)
