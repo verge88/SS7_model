@@ -1,0 +1,146 @@
+name: SS7 v0.6 load normalized specialists
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/normalized-development.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 36001, profile: moderate}
+          - {seed: 36002, profile: busy}
+          - {seed: 36003, profile: peak}
+          - {seed: 36004, profile: busy}
+          - {seed: 36101, profile: moderate}
+          - {seed: 36102, profile: busy}
+          - {seed: 36103, profile: peak}
+          - {seed: 36104, profile: busy}
+          - {seed: 36201, profile: moderate}
+          - {seed: 36202, profile: busy}
+          - {seed: 36203, profile: peak}
+          - {seed: 36204, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+          retention-days: 7
+  train:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        head: [sms_interception,irsf,compromise_behavior,local_extended]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          pattern: world-350*
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: world-360*
+          path: results/worlds
+      - run: python -u -m ss7lab.normalized_development train --root results/worlds --head ${{ matrix.head }} --output results/trained
+      - uses: actions/upload-artifact@v4
+        with:
+          name: normalized-${{ matrix.head }}
+          path: results/trained
+  evaluate:
+    needs: train
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: world-36[12]*
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: local
+          path: results/frozen/local
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: base
+          path: results/frozen/base
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen/context
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context-summary
+          path: results/prior
+      - uses: actions/download-artifact@v4
+        with:
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - run: python -u -m ss7lab.normalized_development evaluate --root results/worlds --models results/models --frozen results/frozen --prior results/prior --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: normalized-summary
+          path: results/summary
