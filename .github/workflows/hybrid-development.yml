@@ -1,0 +1,89 @@
+name: SS7 v0.4 hybrid frozen specialists and new calibration
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/hybrid-development.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [34101,34102,34103,34104,34201,34202,34203,34204]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+          retention-days: 7
+  evaluate:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46057182490
+          github-token: ${{ github.token }}
+          name: trained
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46062298381
+          github-token: ${{ github.token }}
+          name: temporal-trained
+          path: results/temporal
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46060056057
+          github-token: ${{ github.token }}
+          name: ss7-calibration-recovery
+          path: results/prior2
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46062298381
+          github-token: ${{ github.token }}
+          name: temporal-summary
+          path: results/prior3
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: world-34[12]*
+          path: results/worlds
+      - run: python -u -m ss7lab.hybrid_development --root results/worlds --frozen results/frozen --temporal results/temporal --prior2 results/prior2 --prior3 results/prior3 --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hybrid-summary
+          path: results/summary
