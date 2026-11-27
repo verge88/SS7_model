@@ -1,0 +1,193 @@
+name: SS7 v0.7 role-conditioned score fusion
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tail-development.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  reference:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [36101,36102,36103,36104]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: world-${{ matrix.seed }}
+          path: results/worlds/world-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior6
+      - run: python -u -m ss7lab.tail_development score --root results/worlds --seed ${{ matrix.seed }} --frozen results/frozen --models results/models --prior6 results/prior6 --output results/scored
+      - uses: actions/upload-artifact@v4
+        with:
+          name: score-${{ matrix.seed }}
+          path: results/scored
+          retention-days: 7
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 37101, profile: moderate}
+          - {seed: 37102, profile: busy}
+          - {seed: 37103, profile: peak}
+          - {seed: 37104, profile: busy}
+          - {seed: 37201, profile: moderate}
+          - {seed: 37202, profile: busy}
+          - {seed: 37203, profile: peak}
+          - {seed: 37204, profile: busy}
+          - {seed: 37205, profile: moderate}
+          - {seed: 37206, profile: busy}
+          - {seed: 37207, profile: peak}
+          - {seed: 37208, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --hours 24 --output results/worlds/world-${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/worlds/world-${{ matrix.seed }}
+          retention-days: 7
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior6
+      - run: python -u -m ss7lab.tail_development score --root results/worlds --seed ${{ matrix.seed }} --frozen results/frozen --models results/models --prior6 results/prior6 --output results/scored
+      - uses: actions/upload-artifact@v4
+        with:
+          name: score-${{ matrix.seed }}
+          path: results/scored
+          retention-days: 7
+  evaluate:
+    needs: [worlds, reference]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: score-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context-summary
+          path: results/prior5
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior6
+      - run: python -u -m ss7lab.tail_development evaluate --root results/scores --prior5 results/prior5 --prior6 results/prior6 --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tail-summary
+          path: results/summary
