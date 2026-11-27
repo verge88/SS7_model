@@ -1,0 +1,86 @@
+name: SS7 independent model and detector benchmark
+on:
+  push:
+    branches: [main]
+    paths: ['ss7lab/**','tests/**','requirements.txt','.github/workflows/research.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [31001,31002,31003,31004,31101,31102,31103,31104,31201,31202,31203,31204]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+          retention-days: 7
+  train:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: world-310*
+          path: results/worlds
+      - run: python -u -m ss7lab.detectors train --root results/worlds --output results/trained
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trained
+          path: results/trained
+  evaluate:
+    needs: train
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: world-31[12]*
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          name: trained
+          path: results/trained
+      - run: python -u -m ss7lab.detectors evaluate --root results/worlds --models results/trained --output results/summary
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ss7-summary
+          path: results/summary
