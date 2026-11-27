@@ -1,0 +1,43 @@
+name: SS7 v0.2 calibration recovery and allocation
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/recalibrate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46057182490
+          github-token: ${{ github.token }}
+          pattern: world-32[12]*
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46057182490
+          github-token: ${{ github.token }}
+          name: trained
+          path: results/trained
+      - run: python -u -m ss7lab.detectors evaluate --root results/worlds --models results/trained --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ss7-calibration-recovery
+          path: results/summary

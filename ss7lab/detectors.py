@@ -66,10 +66,16 @@ def score(d,heads):
     for h,(c,m) in heads.items():
         x=d[c].to_numpy(dtype=np.float32)
         out[h]=m.predict_proba(x)[:,1] if hasattr(m,"predict_proba") else -m.decision_function(x)
+        out[h]=np.asarray(out[h],dtype=np.float64)
         assert np.isfinite(out[h]).all()
     return out
 def confirmation(d,x):
-    return pd.Series(x,index=d.index).groupby(groups(d)).transform(lambda s:s.rolling(PERSIST,min_periods=PERSIST).min()).fillna(-np.inf).to_numpy()
+    x=np.asarray(x,dtype=np.float64);z=np.full(len(x),-np.inf)
+    if len(x)<PERSIST:return z
+    g=groups(d).to_numpy();win=np.lib.stride_tricks.sliding_window_view(x,PERSIST)
+    valid=g[PERSIST-1:]==g[:len(g)-PERSIST+1]
+    z[PERSIST-1:]=np.where(valid,win.min(axis=1),-np.inf)
+    return z
 def alarms(d,margin):
     heads=list(margin);m=np.column_stack([confirmation(d,margin[h]) for h in heads]);z=m.max(axis=1)
     out=[];last={}
@@ -84,40 +90,86 @@ def cut(x,budget,days):
     if len(x)==0:raise ValueError("empty calibration reference")
     n=int(math.floor(budget*days))
     return float(x[max(0,len(x)-n-1)]) if n<len(x) else float(np.nextafter(x[0],-np.inf))
-def calibrate(frames,ss):
-    heads=list(ss[0]);k=len(heads);cuts={}
-    days=sum(duration(d) for d in frames)
-    for h in heads:
-        # Allocate raw windows per world; pool notification counts across
-        # independent calibration worlds to avoid rounding each head to zero.
+def margins_for(p,cuts):
+    return {h:np.asarray(p[h],dtype=np.float64)-float(cuts[h]) for h in p}
+
+def budget_counts(d,p,cuts):
+    margin=margins_for(p,cuts);ids=d.episode.to_numpy()
+    raw=np.flatnonzero((ids<0)&(np.maximum.reduce(list(margin.values()))>0))
+    false=[]
+    for i,h in alarms(d,margin):
+        block=ids[i-PERSIST+1:i+1]
+        if not ((block==block[-1]).all() and block[-1]>=0):
+            false.append((i,h))
+    return raw,false
+
+def feasible(frames,ss,cuts,raw_budget=RAW,notice_budget=NOTICE):
+    for d,p in zip(frames,ss):
+        raw,false=budget_counts(d,p,cuts)
+        if len(raw)>math.floor(raw_budget*duration(d)+1e-10) or len(false)>math.floor(notice_budget*duration(d)+1e-10):return False
+    return True
+
+def calibrate(frames,ss,allocation=None):
+    heads=list(ss[0]);k=len(heads)
+    weights=np.full(k,1/k) if allocation is None else np.asarray(allocation,float)
+    assert len(weights)==k and (weights>0).all() and np.isclose(weights.sum(),1)
+    cuts={};days=sum(duration(d) for d in frames)
+    for h,weight in zip(heads,weights):
         raw=[];peaks=[]
         for d,p in zip(frames,ss):
-            neg=d.episode.to_numpy()<0
-            raw.append(cut(p[h][neg],RAW/k,duration(d)))
-            z=confirmation(d,np.where(neg,p[h],-np.inf))
+            neg=d.episode.to_numpy()<0;x=np.asarray(p[h],dtype=np.float64)
+            raw.append(cut(x[neg],RAW*weight,duration(d)))
+            z=confirmation(d,np.where(neg,x,-np.inf))
             q=pd.DataFrame({"n":d.nid,"bin":d.t//COOLDOWN,"z":z}).groupby(["n","bin"]).z.max().to_numpy()
             peaks.extend(q[np.isfinite(q)])
-        cuts[h]=max(raw+[cut(peaks,NOTICE/k,days)] if peaks else raw)
-    # Check actual fused confirmation on each reference. A mixed-label
-    # confirmation is conservatively counted as a false notification.
-    # Raise the responsible head only when the system-level budget is exceeded.
-    for _ in range(1000):
+        cuts[h]=max(raw+[cut(peaks,NOTICE*weight,days)] if peaks else raw)
+    # The exact operational decision is the only feasibility oracle.
+    # Recompute after each change, including cooldown and mixed confirmations.
+    for step in range(1000):
         offenders=[]
         for d,p in zip(frames,ss):
-            margin={h:p[h]-cuts[h] for h in heads};ids=d.episode.to_numpy()
-            a=alarms(d,margin);bad=[]
-            for i,h in a:
-                block=ids[i-PERSIST+1:i+1]
-                if not ((block==block[-1]).all() and block[-1]>=0):
-                    strength=float(np.min(p[h][i-PERSIST+1:i+1]))
-                    bad.append((strength-cuts[h],h,strength))
-            if len(bad)>NOTICE*duration(d)+1e-8:offenders.extend(bad)
-        if not offenders:return cuts
+            raw,false=budget_counts(d,p,cuts)
+            if step==0:print("CAL_INITIAL",int(d.seed.iloc[0]) if "seed" in d else -1,len(raw),len(false),cuts,flush=True)
+            if len(raw)>math.floor(RAW*duration(d)+1e-10):
+                for h in heads:
+                    x=np.asarray(p[h],dtype=np.float64)
+                    v=x[raw];v=v[v>cuts[h]]
+                    if len(v):offenders.append((float(v.min()-cuts[h]),h,float(v.min())))
+            if len(false)>math.floor(NOTICE*duration(d)+1e-10):
+                for i,h in false:
+                    strength=float(np.min(np.asarray(p[h],dtype=np.float64)[i-PERSIST+1:i+1]))
+                    offenders.append((strength-cuts[h],h,strength))
+        if not offenders:
+            assert feasible(frames,ss,cuts)
+            print("CAL_FEASIBLE",step,cuts,flush=True)
+            return cuts
         _,h,x=min(offenders,key=lambda q:(q[0],q[1]))
-        cuts[h]=max(cuts[h],x)
-    raise RuntimeError("joint notification calibration did not converge")
+        cuts[h]=max(float(np.nextafter(cuts[h],np.inf)),x)
+    raise RuntimeError("joint calibration did not converge")
+
+def tune_allocation(frames,ss):
+    """Fixed candidate allocations, chosen on calibration only; no test access."""
+    heads=list(ss[0]);k=len(heads)
+    allocations=[np.full(k,1/k)]
+    if k>1:
+        for i in range(k):
+            for mass in (.35,.50):
+                w=np.full(k,(1-mass)/(k-1));w[i]=mass;allocations.append(w)
+    best=None;records=[]
+    for index,w in enumerate(allocations):
+        cuts=calibrate(frames,ss,w);assert feasible(frames,ss,cuts)
+        all_eps=[]
+        for d,p in zip(frames,ss):
+            _,eps,_=measure(d,p,cuts,"candidate",int(d.seed.iloc[0]));all_eps.extend(eps)
+        ep=pd.DataFrame(all_eps);by=ep.groupby("attack").detected.mean()
+        # Prioritize total detection, then macro recall and worst class.
+        value=(float(ep.detected.mean()),float(by.mean()),float(by.min()),-index)
+        records.append(dict(index=index,weights=dict(zip(heads,map(float,w))),cuts=cuts,recall=value[0],macro=value[1],worst=value[2]))
+        if best is None or value>best[0]:best=(value,cuts,index)
+    print("ALLOCATION_SELECTED",best[2],best[0],flush=True)
+    return best[1],records
 def measure(d,p,cuts,name,seed):
-    margin={h:p[h]-cuts[h] for h in p};u=np.maximum.reduce(list(margin.values()))
+    margin=margins_for(p,cuts);u=np.maximum.reduce(list(margin.values()))
     y=d.episode.to_numpy()>=0;ids=d.episode.to_numpy();hits={};false=0;mixed=0;alarmlist=[]
     for i,h in alarms(d,margin):
         block=ids[i-PERSIST+1:i+1]
@@ -130,15 +182,28 @@ def measure(d,p,cuts,name,seed):
         hit=hits.get(eid);cls=g.attack.iloc[0]
         eps.append(dict(seed=seed,model=name,episode=int(eid),attack=cls,role=g.role.iloc[0],mode=g["mode"].iloc[0],severity=float(g.severity.iloc[0]),detected=int(hit is not None),typed=int(hit is not None and hit[1]==cls),delay_s=float((hit[0]-g.t.min()+2)*30) if hit else np.nan))
     days=duration(d);raw=int(((u>0)&~y).sum());r=sum(x["detected"] for x in eps)
+    exact_raw,exact_false=budget_counts(d,p,cuts)
+    assert raw==len(exact_raw) and false+mixed==len(exact_false),"inconsistent operating counters"
     m=dict(seed=seed,model=name,episodes=len(eps),detected=r,recall=r/len(eps),raw_day=raw/days,notice_day=(false+mixed)/days,mixed=mixed,fpr=raw/(~y).sum(),auc=roc_auc_score(y,u),ap=average_precision_score(y,u),budget_ok=int(raw/days<=RAW and (false+mixed)/days<=NOTICE))
     return m,eps,alarmlist
 def evaluate(root,models,out):
     model=joblib.load(models/"models.joblib");cal=[load(root,s) for s in CAL]
-    thresholds={n:calibrate(cal,[score(d,h) for d in cal]) for n,h in model.items()}
+    thresholds={};allocation_log={};variants={}
+    for n,h in model.items():
+        scores=[score(d,h) for d in cal]
+        thresholds[n]=calibrate(cal,scores);variants[n]=h
+        if n=="hierarchy_consensus_special":
+            alt=n+"_allocated"
+            thresholds[alt],allocation_log[alt]=tune_allocation(cal,scores)
+            variants[alt]=h
+    model=variants
+    (out/"allocation_search.json").write_text(json.dumps(allocation_log,indent=2))
     (out/"thresholds.json").write_text(json.dumps(thresholds,indent=2));print("THRESHOLDS",thresholds,flush=True)
     rows=[];episodes=[];alarmlist=[];calrows=[]
     for seed,d in zip(CAL,cal):
         for n,h in model.items():calrows.append(measure(d,score(d,h),thresholds[n],n,seed)[0])
+    pd.DataFrame(calrows).to_csv(out/"calibration.csv",index=False)
+    print("CALIBRATION\n",pd.DataFrame(calrows).to_string(index=False),flush=True)
     assert all(x["budget_ok"] for x in calrows),"calibration budget verification failed"
     del cal
     for seed in TEST:

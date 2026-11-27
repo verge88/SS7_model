@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 from ss7lab.network import Topology,Engine
 from ss7lab.monitor import Hierarchy,encode,decode,key,schema,peer_evidence,measured
-from ss7lab.detectors import confirmation,cut,alarms,columns,TRAIN,CAL,TEST
+from ss7lab.detectors import confirmation,cut,alarms,columns,TRAIN,CAL,TEST,calibrate,feasible,budget_counts,measure
 from ss7lab.simulator import schedule,CLASSES,claimed_report
 class TestModel(unittest.TestCase):
     def test_routes(self):
@@ -46,6 +46,22 @@ class TestModel(unittest.TestCase):
         self.assertEqual(v[6],len(ps))
         self.assertTrue(np.isnan(peer_evidence(n,t,{},"sms")[0]))
         self.assertEqual(measured(Counter(),np.random.default_rng(1)),Counter())
+    def test_joint_budget(self):
+        # Ties, mixed transitions, multiple heads and float32 scores.
+        n=2880
+        d=pd.DataFrame({"nid":np.ones(n,int),"t":np.arange(n),"episode":np.full(n,-1),"attack":"normal","role":"SP","mode":"","severity":0.,"seed":1})
+        d.loc[100:130,"episode"]=1;d.loc[100:130,"attack"]="compromise"
+        a=np.full(n,.05,np.float32);b=a.copy()
+        a[99:132]=.99;a[500:504]=.95;b[600:605]=.96
+        a[700:705]=.95;b[800:805]=.96
+        p={"compromise":a,"irsf":b}
+        c=calibrate([d],[p]);self.assertTrue(feasible([d],[p],c))
+        m,_,_=measure(d,p,c,"test",1);self.assertEqual(m["budget_ok"],1)
+        raw,false=budget_counts(d,p,c)
+        self.assertAlmostEqual(m["raw_day"],len(raw))
+        self.assertAlmostEqual(m["notice_day"],len(false))
+        z=confirmation(d,np.r_[np.ones(2),-np.inf,np.ones(n-3)])
+        self.assertEqual(z[2],-np.inf);self.assertEqual(z[4],-np.inf)
     def test_schedule(self):
         t=Topology(7);e=schedule(t,np.random.default_rng(7),2880)
         self.assertEqual(set(x.kind for x in e if x.kind in CLASSES),set(CLASSES))
