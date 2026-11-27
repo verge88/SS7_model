@@ -1,0 +1,137 @@
+"""Synthetic workload scenarios, separate ground truth and observation."""
+from dataclasses import dataclass,asdict
+from collections import Counter,defaultdict
+import argparse,json,math
+from pathlib import Path
+import numpy as np
+import pandas as pd
+from .network import Topology,Engine,OPS,DT
+from .monitor import Hierarchy,observe
+
+CLASSES=("sms_interception","location_tracking","signalling_dos","irsf","compromise")
+@dataclass(frozen=True)
+class Episode:
+    id:int
+    kind:str
+    node:int
+    start:int
+    stop:int
+    severity:float
+    mode:str=""
+
+def schedule(topo,rng,windows):
+    eps=[];occupied=defaultdict(list)
+    def place(kind,n,severity,mode=""):
+        length=int(rng.integers(25,65))
+        for _ in range(1000):
+            s=int(rng.integers(80,windows-length-5))
+            if all(s+length+2<=a or s>=b+2 for a,b in occupied[n]):
+                occupied[n].append((s,s+length));eps.append(Episode(len(eps),kind,n,s,s+length,severity,mode));return
+        raise RuntimeError("episode placement")
+    for kind in CLASSES[:-1]:
+        for _ in range(8):
+            n=int(rng.choice([x for x in topo.ends if topo.nodes[x].role=="SP"]))
+            place(kind,n,float(rng.uniform(.3,1.5)))
+    for role in ("SP","STP","SCP","IGW"):
+        for mode in ("truthful","partial","adaptive"):
+            for _ in range(2):
+                n=int(rng.choice([x for x in topo.monitored if topo.nodes[x].role==role]))
+                place("compromise",n,float(rng.choice([.08,.2,.6,1.2])),mode)
+    for _ in range(24):
+        n=int(rng.choice(topo.monitored))
+        place(str(rng.choice(["campaign","maintenance","burst","link_failure"])),n,float(rng.uniform(.4,2.0)))
+    return eps
+
+def claimed_report(c,ep,rng):
+    # Synthetic observation degradation, not a practical evasion algorithm.
+    if ep is None or ep.kind!="compromise" or ep.mode=="truthful":return c.copy()
+    fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
+    return Counter({k:int(round(v*fraction)) for k,v in c.items()})
+
+def simulate(seed,hours=24,attack=True):
+    topo=Topology(seed);e=Engine(topo,seed+100000);h=Hierarchy(e,seed)
+    rng=np.random.default_rng(seed+200000);traffic=np.random.default_rng(seed+300000)
+    reports=np.random.default_rng(seed+400000)
+    windows=int(hours*3600/DT);assert windows>=240
+    eps=schedule(topo,rng,windows)
+    if not attack:eps=[x for x in eps if x.kind not in CLASSES]
+    active=defaultdict(list)
+    for x in eps:
+        for w in range(x.start,x.stop):active[w].append(x)
+    sources=[n for n in topo.ends if topo.nodes[n].role=="SP"]+topo.external
+    sp=[n for n in topo.ends if topo.nodes[n].role=="SP"]
+    scp=[n for n in topo.ends if topo.nodes[n].role=="SCP"]
+    rate={n:float(traffic.uniform(12,40)) for n in sources}
+    state={n:0. for n in sources};rows=[]
+    def submit(w,a,b,op,num):
+        # Fixed small batches. Distinct times; no attack flags in transport.
+        while num>0:
+            n=min(num,4);num-=n
+            e.at(w*DT+float(traffic.uniform(.05,DT-.1)),e.transaction,a,b,op,n,int(traffic.integers(2)))
+    def workload(w):
+        incidents=active[w];by={x.node:x for x in incidents}
+        failed=set()
+        for x in incidents:
+            if x.kind=="link_failure":
+                p=min(topo.adj[x.node]);failed.update(((x.node,p),(p,x.node)))
+        e.failed=frozenset(failed)
+        day=.65+.35*math.cos(2*math.pi*(w*DT/86400-.58))
+        for a in sources:
+            state[a]=.88*state[a]+float(traffic.normal(0,.12))
+            count=rate[a]*day*math.exp(state[a])
+            ep=by.get(a)
+            if ep and ep.kind in ("campaign","burst","maintenance"):
+                count*= .25 if ep.kind=="maintenance" else 1+ep.severity
+            # All service classes occur in benign traffic, including location.
+            for op,p in zip(OPS,(.48,.24,.18,.04,.06)):
+                b=int(traffic.choice([z for z in (sp+topo.external if op=="voice" else scp) if z!=a]))
+                num=int(traffic.poisson(count*p));submit(w,a,b,op,num)
+        for x in incidents:
+            if x.kind not in CLASSES:continue
+            # Defensive workload surrogates: no real SS7 exploit sequences,
+            # identifiers, routing addresses, or protocol attack payloads.
+            candidates=[]
+            for a in sources:
+                for b in sp+scp+topo.external:
+                    if a!=b and x.node in topo.path(a,b,e.failed):
+                        candidates.append((a,b))
+            if not candidates:continue
+            a,b=candidates[int(traffic.integers(len(candidates)))]
+            op={"sms_interception":"sms","location_tracking":"location","irsf":"voice","signalling_dos":"other"}.get(x.kind,str(traffic.choice(OPS)))
+            multiplier=70 if x.kind=="signalling_dos" else 18
+            num=int(traffic.poisson(multiplier*x.severity))
+            submit(w,a,b,op,num)
+    for w in range(windows+1):
+        if w<windows:workload(w)
+        if w>0:
+            epoch=w-1;labels={x.node:x for x in active[epoch] if x.kind in CLASSES}
+            claimed={n:claimed_report(e.stats[epoch,n],labels.get(n),reports) for n in topo.monitored}
+            h.poll(epoch,claimed)
+        e.run((w+1)*DT)
+        if w>0:
+            for row in observe(h,epoch):
+                n=row["nid"];x=labels.get(n)
+                row.update(seed=seed,t=epoch,episode=x.id if x else -1,attack=x.kind if x else "normal",
+                           mode=x.mode if x else "",severity=x.severity if x else 0.)
+                rows.append(row)
+            # One epoch is final after its end; no future leakage in observations.
+            for n in topo.nodes:
+                e.stats.pop((epoch,n),None);e.tap.pop((epoch,n),None)
+    df=pd.DataFrame(rows).sort_values(["nid","t"]).reset_index(drop=True)
+    assert not df.duplicated(["nid","t"]).any()
+    for x in eps:
+        if x.kind in CLASSES:assert (df.episode==x.id).sum()==x.stop-x.start
+    metrics={"seed":seed,"hours":hours,"polls":h.issued,"received":h.received,
+             "management_bytes":h.management_bytes,"drops":dict(e.drops),"sent_hops":dict(e.sent),
+             "kie_wire_bytes":sum(v for (k,c),v in e.bits.items() if c=="kie")/8,
+             "max_kie_util":max((e.bits[k,"kie"]/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0),
+             "max_total_util":max((sum(e.bits[k,c] for c in ("kie","data"))/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0)}
+    return df,eps,metrics
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument("--seed",type=int,required=True);p.add_argument("--hours",type=int,default=24)
+    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");a=p.parse_args()
+    d,e,m=simulate(a.seed,a.hours,not a.benign);a.output.mkdir(parents=True,exist_ok=True)
+    d.to_pickle(a.output/"observed.pkl");(a.output/"truth.json").write_text(json.dumps([asdict(x) for x in e]))
+    (a.output/"transport.json").write_text(json.dumps(m,indent=2));print(m,flush=True)
+if __name__=="__main__":main()

@@ -1,0 +1,130 @@
+"""Independent, offline discrete-event transport. No sockets or real addressing."""
+from dataclasses import dataclass
+from collections import defaultdict, Counter, deque
+import heapq, itertools, math
+import numpy as np
+
+OPS=("voice","sms","mobility","location","other")
+DT=30.
+@dataclass(frozen=True)
+class Node:
+    id:int
+    role:str
+    zone:int
+
+class Topology:
+    def __init__(self,seed):
+        rng=np.random.default_rng(seed)
+        self.nodes={};self.links={};self.adj=defaultdict(set)
+        self.masters=[];self.ends=[];self.external=[];self.cache={}
+        def add(role,z):
+            i=len(self.nodes);self.nodes[i]=Node(i,role,z);return i
+        def link(a,b,cap):
+            for u,v in ((a,b),(b,a)):
+                self.links[u,v]=(cap,float(rng.uniform(.002,.005)))
+                self.adj[u].add(v)
+        core=[]
+        for z in range(3):
+            a=add("STP",z);b=add("STP",z);core.extend((a,b));self.masters.append(a)
+            link(a,b,128000)
+            for role in ["SP"]*int(rng.integers(2,5))+["SCP"]:
+                n=add(role,z);self.ends.append(n);link(n,a,64000);link(n,b,64000)
+        for a,b in itertools.combinations(core,2):
+            if (a,b) not in self.links:link(a,b,128000)
+        for z in range(2):
+            n=add("IGW",z);e=add("EXT",z);self.external.append(e)
+            for a in core[2*z:2*z+2]:link(n,a,64000)
+            link(n,e,64000)
+        self.monitored=[n for n in self.nodes if self.nodes[n].role!="EXT"]
+        self.owner={n:self.masters[self.nodes[n].zone] for n in self.monitored}
+        # A master is observed by a different master; no self polling.
+        for i,n in enumerate(self.masters):self.owner[n]=self.masters[(i+1)%3]
+    def path(self,a,b,failed=frozenset(),choice=0):
+        if a==b:return (a,)
+        key=(a,b,failed,choice%2)
+        if key in self.cache:return self.cache[key]
+        q=deque([(a,)]);seen={a};result=()
+        while q:
+            p=q.popleft()
+            if p[-1]==b:result=p;break
+            # Only STP and IGW may forward transit traffic.
+            if len(p)>1 and self.nodes[p[-1]].role not in ("STP","IGW"):continue
+            for n in sorted(self.adj[p[-1]],reverse=bool(choice%2)):
+                if n not in seen and (p[-1],n) not in failed:
+                    seen.add(n);q.append(p+(n,))
+        self.cache[key]=result
+        return result
+
+class Engine:
+    def __init__(self,topo,seed):
+        self.topo=topo;self.rng=np.random.default_rng(seed)
+        self.now=0.;self.events=[];self.serial=itertools.count()
+        self.free=defaultdict(float);self.failed=frozenset()
+        self.stats=defaultdict(Counter);self.tap=defaultdict(Counter)
+        self.bits=Counter();self.drops=Counter();self.sent=Counter()
+    def at(self,t,fn,*args):
+        assert t>=self.now-1e-8
+        heapq.heappush(self.events,(t,next(self.serial),fn,args))
+    def run(self,until):
+        while self.events and self.events[0][0]<until:
+            self.now,_,fn,args=heapq.heappop(self.events);fn(*args)
+        self.now=until
+    def count(self,n,key,v):
+        self.stats[int(self.now//DT),n][key]+=v
+    def send(self,a,b,op,count,size,done,kind="data",choice=0):
+        path=self.topo.path(a,b,self.failed,choice)
+        if not path:
+            self.drops[kind]+=count;done(False);return
+        self._hop(path,0,op,count,size,done,kind)
+    def _hop(self,path,i,op,count,size,done,kind):
+        if i==len(path)-1:done(True);return
+        u,v=path[i:i+2];k=(u,v);cap,prop=self.topo.links[k]
+        # Batch serialization; one outcome per batch, explicitly an approximation.
+        service=size*count*8/cap
+        start=max(self.now,self.free[k])
+        if k in self.failed or start-self.now+service>1.5:
+            self.drops[kind]+=count
+            if kind=="data":self.count(u,("drop",),count)
+            done(False);return
+        self.free[k]=start+service
+        self.bits[k,kind]+=size*count*8
+        self.sent[kind]+=count
+        # Simplified link error + bounded retry using same FIFO capacity.
+        self.at(start+service+prop,self._arrival,path,i,op,count,size,done,kind,0)
+    def _arrival(self,path,i,op,count,size,done,kind,retry):
+        u,v=path[i:i+2];k=(u,v);cap,prop=self.topo.links[k]
+        if k in self.failed or self.rng.random()<.001:
+            if retry==0 and k not in self.failed:
+                start=max(self.now,self.free[k]);dur=size*count*8/cap
+                if start-self.now+dur<=1.5:
+                    self.free[k]=start+dur;self.bits[k,kind]+=size*count*8
+                    self.sent[kind]+=count
+                    self.at(start+dur+prop,self._arrival,path,i,op,count,size,done,kind,1);return
+            self.drops[kind]+=count
+            if kind=="data":self.count(u,("drop",),count)
+            done(False);return
+        if kind=="data":
+            epoch=int(self.now//DT)
+            # Acknowledged transfer accounting: both ends count same successful hop.
+            self.count(u,("out",v,op),count);self.count(v,("in",u,op),count)
+            self.tap[epoch,u][("out",v,op)]+=count
+            self.tap[epoch,v][("in",u,op)]+=count
+            if i==0:self.count(u,("origin",op),count)
+            if i==len(path)-2:self.count(v,("term",op),count)
+            if i>0:self.count(u,("relay",op),count)
+        self._hop(path,i+1,op,count,size,done,kind)
+    def transaction(self,a,b,op,n,choice=0):
+        # Symbolic ISUP setup/answer/release or TCAP request/result.
+        # Subsequent stages exist only after preceding delivery, not as independent Poisson messages.
+        stages=[(a,b,90),(b,a,60),(b,a,55),(a,b,60),(b,a,45)] if op=="voice" else [(a,b,105),(b,a,120)]
+        def step(i):
+            if i==len(stages):
+                self.count(a,("complete",op),n);return
+            u,v,size=stages[i]
+            def next_stage(ok):
+                if ok:
+                    lag=0.15 if op=="voice" and i==2 else .01
+                    self.at(self.now+lag,step,i+1)
+                else:self.count(a,("timeout",op),n)
+            self.send(u,v,op,n,size,next_stage,choice=choice)
+        self.count(a,("begin",op),n);step(0)
