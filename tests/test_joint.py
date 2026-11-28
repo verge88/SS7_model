@@ -7,7 +7,7 @@ from ss7lab import detectors as D
 class JointTest(unittest.TestCase):
     def test_sparse_equals_exact(self):
         n=100;d=pd.DataFrame(dict(nid=np.repeat([1,2],n),t=np.tile(np.arange(n),2),
-            episode=-1,attack="normal",mode="",severity=0.,seed=1))
+            episode=-1,attack="normal",mode="",severity=0.,seed=1,role=np.repeat(["SP","STP"],n)))
         d.loc[10:25,["episode","attack","mode"]]=[1,"compromise","truthful"]
         d.loc[130:140,["episode","attack"]]=[2,"irsf"]
         rng=np.random.default_rng(42);p={h:rng.random(len(d)) for h in ("compromise","irsf")}

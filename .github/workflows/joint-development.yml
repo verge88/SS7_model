@@ -2,7 +2,7 @@ name: SS7 v0.14 exact joint calibration without per-head quotas
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/joint-development.yml']
+    paths: ['.github/workflows/joint-development.yml', 'tests/test_joint.py', 'ss7lab/joint_development.py']
   workflow_dispatch:
 permissions:
   contents: read
