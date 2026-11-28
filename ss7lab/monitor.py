@@ -135,6 +135,30 @@ def peer_evidence(n,topo,fresh,op):
         float(np.mean(np.asarray(edges)<-.05)) if edges else np.nan,
         float(np.median(edges)) if edges else np.nan,float(len(edges)),math.log1p(total)]
 
+EDGE_ROLES=("SP","STP","SCP","IGW","EXT")
+
+def edge_context(topo,n,fresh,peer=False):
+    """Fixed-dimensional summaries of counters already present in KIE.
+    The peer branch sees only independent fresh adjacent-node reports.
+    No packet tap, extra transmission, or scenario metadata is used.
+    """
+    result={}
+    adjacent=sorted(topo.adj[n])
+    available=[p for p in adjacent if p in fresh] if peer else adjacent if n in fresh else []
+    for direction,opposite in (("in","out"),("out","in")):
+        for op in OPS:
+            stem="edge_"+("peer" if peer else "own")+"_"+direction+"_"+op
+            x=np.asarray([fresh[p][opposite,n,op] if peer else fresh[n][direction,p,op] for p in available],float)
+            total=x.sum()
+            result[stem+"_coverage"]=len(available)/max(len(adjacent),1)
+            result[stem+"_volume"]=math.log1p(total) if len(x) else np.nan
+            q=x/total if total>0 else np.zeros(len(x))
+            result[stem+"_max"]=float(q.max()) if len(q) else np.nan
+            result[stem+"_entropy"]=float(-np.sum(q[q>0]*np.log2(q[q>0]))) if len(q) else np.nan
+            for role in EDGE_ROLES:
+                result[stem+"_role_"+role]=float(sum(v for p,v in zip(available,q) if topo.nodes[p].role==role)) if len(q) else np.nan
+    return result
+
 def observe(h,epoch,include_tap=True):
     topo=h.e.topo;out=[]
     # Independent, imperfect tap observations, restricted to an explicitly
@@ -174,5 +198,8 @@ def observe(h,epoch,include_tap=True):
             row["tap_signed_"+op]=(tb-ta)/math.sqrt(1+.02*(ta+tb)) if taps else np.nan
         peers=[features(h.fresh[p])["log_in"] for p in h.fresh if p!=n and topo.nodes[p].zone==topo.nodes[n].zone and topo.nodes[p].role==topo.nodes[n].role]
         row["zone_in"]=features(c)["log_in"]-np.median(peers) if peers and n in h.fresh else np.nan
+        if getattr(topo,"edge_context_enabled",False):
+            row.update(edge_context(topo,n,h.fresh))
+            row.update(edge_context(topo,n,h.fresh,True))
         out.append(row)
     return out

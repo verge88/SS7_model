@@ -49,13 +49,14 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False):
     assert not without_truthful or replay
     assert profile in ("legacy","moderate","busy","peak")
     context=profile!="legacy"
     scale={"legacy":1,"moderate":4,"busy":8,"peak":12}[profile]
     topo=Topology(seed);e=Engine(topo,seed+100000);h=Hierarchy(e,seed)
     topo.context_enabled=context;e.flow_observation=context
+    topo.edge_context_enabled=edge_context
     assert not flow_history or context
     topo.flow_history_enabled=flow_history
     histories={n:FlowHistory() for n in topo.monitored} if flow_history else {}
@@ -190,8 +191,8 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--seed",type=int,required=True);p.add_argument("--hours",type=int,default=24)
-    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");p.add_argument("--replay",action="store_true");p.add_argument("--without-truthful",action="store_true");a=p.parse_args()
-    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history,a.replay,a.without_truthful);a.output.mkdir(parents=True,exist_ok=True)
+    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");p.add_argument("--replay",action="store_true");p.add_argument("--without-truthful",action="store_true");p.add_argument("--edge-context",action="store_true");a=p.parse_args()
+    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history,a.replay,a.without_truthful,a.edge_context);a.output.mkdir(parents=True,exist_ok=True)
     d.to_pickle(a.output/"observed.pkl");(a.output/"truth.json").write_text(json.dumps([asdict(x) for x in e]))
     (a.output/"transport.json").write_text(json.dumps(m,indent=2));print(m,flush=True)
 if __name__=="__main__":main()
