@@ -70,6 +70,7 @@ class Engine:
         self.stage_observation=False;self.stage_stats=defaultdict(Counter)
         # Audit only: never included in the observed KIE or model inputs.
         self.audit=defaultdict(Counter)
+        self.exposure_enabled=False;self.exposure=Counter()
     def at(self,t,fn,*args):
         assert t>=self.now-1e-8
         heapq.heappush(self.events,(t,next(self.serial),fn,args))
@@ -115,6 +116,9 @@ class Engine:
             epoch=int(self.now//DT)
             if audit is not None:
                 eid,target=audit
+                if self.exposure_enabled:
+                    self.exposure[epoch,u]+=count
+                    self.exposure[epoch,v]+=count
                 if u==target or v==target:
                     self.audit[eid]["target_hop_messages"]+=count
                     self.audit[eid]["epoch:"+str(epoch)]+=count
