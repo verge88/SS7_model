@@ -1,0 +1,163 @@
+name: SS7 v0.14 exact joint calibration without per-head quotas
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/joint-development.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  replay-cal:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46127628093
+          github-token: ${{ github.token }}
+          pattern: score-431*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46125066224
+          github-token: ${{ github.token }}
+          name: graph-summary
+          path: results/prior11
+      - run: python -u -m ss7lab.joint_development replay-cal --root results/scores --prior results/prior --prior11 results/prior11 --output results/replay
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: joint-replay-cal
+          path: results/replay
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 44101, profile: moderate}
+          - {seed: 44102, profile: busy}
+          - {seed: 44103, profile: peak}
+          - {seed: 44104, profile: busy}
+          - {seed: 44105, profile: moderate}
+          - {seed: 44106, profile: busy}
+          - {seed: 44107, profile: peak}
+          - {seed: 44108, profile: busy}
+          - {seed: 44201, profile: moderate}
+          - {seed: 44202, profile: busy}
+          - {seed: 44203, profile: peak}
+          - {seed: 44204, profile: busy}
+          - {seed: 44205, profile: moderate}
+          - {seed: 44206, profile: busy}
+          - {seed: 44207, profile: peak}
+          - {seed: 44208, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --replay --hours 24 --output results/worlds/world-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - run: python -u -m ss7lab.joint_development score --root results/worlds --seed ${{ matrix.seed }} --frozen results/frozen --models results/models --prior results/prior --output results/score-${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: score-${{ matrix.seed }}
+          path: results/score-${{ matrix.seed }}
+  evaluate:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: score-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46125066224
+          github-token: ${{ github.token }}
+          name: graph-summary
+          path: results/prior11
+      - run: python -u -m ss7lab.joint_development evaluate --root results/scores --prior results/prior --prior11 results/prior11 --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: joint-summary
+          path: results/summary
