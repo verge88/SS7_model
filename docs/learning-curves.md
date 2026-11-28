@@ -21,3 +21,11 @@ PNG 600 dpi, PDF, SVG, CSV and XLSX. The x-axis denotes training simulation time
 not wall-clock training time or epochs. One point consists of ten paired runs.
 The 8-world endpoint's sampled row count is unavailable in its summary;
 reported as missing, not estimated.
+
+## Artifact recovery
+First run 46172951047: 24/60 fit jobs succeeded, 36 failed because the
+cross-run artifact listing returned only 300 of 332 entries. All original
+world archives remain available. The recovery uses an exact ID manifest
+from all four API pages, verifies each ZIP and required observed.pkl,
+reuses 24 successful model archives, and downloads only needed TRAIN/CAL/TEST
+worlds. No change to model settings, data, seeds, or graph calculations.

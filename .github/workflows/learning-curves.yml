@@ -1,4 +1,4 @@
-name: SS7 v0.35 learning curves on nested training sizes
+name: SS7 v0.35 learning curves (artifact recovery)
 
 on:
   push:
@@ -7,6 +7,8 @@ on:
       - 'ss7lab/learning_curve_experiment.py'
       - 'ss7lab/learning_curve_plots.py'
       - '.github/workflows/learning-curves.yml'
+      - 'scripts/download_learning_artifact.sh'
+      - 'docs/learning-curve-artifacts.json'
   workflow_dispatch:
 
 permissions:
@@ -39,14 +41,26 @@ jobs:
       - run: pip install -r requirements.txt
       - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
       - run: python -m compileall -q ss7lab
-      - uses: actions/download-artifact@v4
-        with:
-          run-id: 46166958063
-          github-token: ${{ github.token }}
-          pattern: expanded-world-${{ matrix.run }}-train_*
-          path: results/worlds
-          merge-multiple: true
-      - run: python -u -m ss7lab.learning_curve_experiment fit --root results/worlds --run ${{ matrix.run }} --size ${{ matrix.size }} --group ${{ matrix.group }} --output results/model
+      - name: Recover completed fit or train from exact artifact IDs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REP: ${{ matrix.run }}
+          SIZE: ${{ matrix.size }}
+          GROUP: ${{ matrix.group }}
+        run: |
+          name="lc-fit-$REP-$SIZE-$GROUP"
+          if python -c 'import json,sys; sys.exit(0 if sys.argv[1] in json.load(open("docs/learning-curve-artifacts.json")) else 1)' "$name"; then
+            bash scripts/download_learning_artifact.sh "$name" results/model
+            test -s results/model/model.joblib
+            echo "REUSED $name"
+          else
+            for ((p=1;p<=SIZE;p++)); do
+              bash scripts/download_learning_artifact.sh "expanded-world-$REP-train_$p" results/worlds
+              seed=$((65000+100*(p-1)+REP))
+              test -s "results/worlds/world-$seed/observed.pkl"
+            done
+            python -u -m ss7lab.learning_curve_experiment fit --root results/worlds --run "$REP" --size "$SIZE" --group "$GROUP" --output results/model
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: lc-fit-${{ matrix.run }}-${{ matrix.size }}-${{ matrix.group }}
@@ -70,20 +84,18 @@ jobs:
           python-version: "3.11"
       - run: pip install -r requirements.txt
       - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
-      - uses: actions/download-artifact@v4
-        with:
-          run-id: 46166958063
-          github-token: ${{ github.token }}
-          pattern: expanded-world-${{ matrix.run }}-cal_*
-          path: results/worlds
-          merge-multiple: true
-      - if: matrix.chunk == 2
-        uses: actions/download-artifact@v4
-        with:
-          run-id: 46166958063
-          github-token: ${{ github.token }}
-          name: expanded-world-${{ matrix.run }}-test
-          path: results/worlds
+      - name: Download only the three required worlds by ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REP: ${{ matrix.run }}
+          CHUNK: ${{ matrix.chunk }}
+        run: |
+          for ((p=3*CHUNK+1;p<=3*CHUNK+3;p++)); do
+            if [ "$p" -eq 9 ]; then phase=test; else phase="cal_$p"; fi
+            bash scripts/download_learning_artifact.sh "expanded-world-$REP-$phase" results/worlds
+            seed=$((65000+100*(p+8)+REP))
+            test -s "results/worlds/world-$seed/observed.pkl"
+          done
       - uses: actions/download-artifact@v4
         with:
           pattern: lc-fit-${{ matrix.run }}-${{ matrix.size }}-*
@@ -138,12 +150,10 @@ jobs:
         with:
           pattern: lc-eval-*
           path: results/eval
-      - uses: actions/download-artifact@v4
-        with:
-          run-id: 46166958063
-          github-token: ${{ github.token }}
-          name: ss7-multiseed34-results
-          path: results/endpoint
+      - name: Fetch archived endpoint by exact ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/download_learning_artifact.sh ss7-multiseed34-results results/endpoint
       - run: python -u -m ss7lab.learning_curve_plots --root results/eval --endpoint results/endpoint --out results/curves
       - uses: actions/upload-artifact@v4
         with:
