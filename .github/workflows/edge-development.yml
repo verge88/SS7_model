@@ -1,8 +1,5 @@
 name: SS7 v0.15 link-resolved KIE evidence
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/edge-development.yml', 'ss7lab/edge_development.py', 'tests/test_edge.py']
   workflow_dispatch:
 permissions:
   contents: read

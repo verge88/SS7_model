@@ -1,0 +1,75 @@
+name: SS7 v0.15 evaluation recovery from saved scores
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/edge-recovery.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  evaluate:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46130843658
+          github-token: ${{ github.token }}
+          pattern: score-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46125066224
+          github-token: ${{ github.token }}
+          name: graph-summary
+          path: results/prior11
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46129886420
+          github-token: ${{ github.token }}
+          name: joint-summary
+          path: results/prior14
+      - run: |
+          python - <<'PY'
+          from pathlib import Path
+          from ss7lab.edge_development import CAL,TEST
+          root=Path("results/scores")
+          for seed in CAL+TEST:
+              for name in ("meta.pkl","scores.npz","transport.json"):
+                  assert (root/f"score-{seed}"/name).is_file(),(seed,name)
+          print("Verified 16 saved score artifacts; no model fitting or simulation")
+          PY
+      - run: python -u -m ss7lab.edge_development evaluate --root results/scores --prior results/prior --prior11 results/prior11 --prior14 results/prior14 --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: edge-summary
+          path: results/summary

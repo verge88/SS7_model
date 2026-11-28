@@ -1,4 +1,8 @@
 import unittest
+import ast
+import inspect
+from collections import Counter as DefinitionCounter
+from ss7lab import edge_development as edge
 from collections import Counter
 import math
 import numpy as np
@@ -8,6 +12,12 @@ from ss7lab.monitor import edge_context,schema
 from ss7lab.edge_development import augment,TRAIN,CAL,TEST
 
 class EdgeTest(unittest.TestCase):
+    def test_no_shadowed_entrypoints(self):
+        tree=ast.parse(inspect.getsource(edge))
+        definitions=DefinitionCounter(n.name for n in tree.body if isinstance(n,(ast.FunctionDef,ast.ClassDef)))
+        self.assertTrue(all(v==1 for v in definitions.values()),definitions)
+        self.assertEqual(list(inspect.signature(edge.run_cal).parameters),["root","prior","prior11","prior14","out"])
+        self.assertEqual(list(inspect.signature(edge.evaluate).parameters),["root","prior","prior11","prior14","out"])
     def test_existing_payload_and_peer(self):
         t=Topology(7);n=t.ends[0];a,b=sorted(t.adj[n])
         c={n:Counter({("in",a,"sms"):8,("in",b,"sms"):2}),
