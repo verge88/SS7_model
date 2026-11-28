@@ -1,0 +1,248 @@
+name: SS7 v0.36 hierarchy versus flat and local ablation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ss7lab/architecture_ablation.py'
+      - 'ss7lab/architecture_ablation_plots.py'
+      - 'tests/test_architecture_ablation.py'
+      - 'scripts/download_ablation_artifact.sh'
+      - 'docs/architecture-ablation-artifacts.json'
+      - '.github/workflows/architecture-ablation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ss7-architecture-ablation-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+      - name: End-to-end paired monitor smoke test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/download_ablation_artifact.sh expanded-world-1-train_1 results/original
+          python -u -m ss7lab.architecture_ablation simulate --root results/original --run 1 --phase train_1 --output results/smoke
+          python - <<'PY'
+          from pathlib import Path
+          from ss7lab.architecture_ablation import load
+          for arm in ('flat','local','local_no_proc'):
+              d,x,c=load(Path('results/smoke'),1,'train_1',arm)
+              assert len(d)==len(x) and len(c)==x.shape[1]
+              print('SMOKE',arm,len(d),len(c))
+          PY
+
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        phase: [train_1,train_2,train_3,train_4,train_5,train_6,train_7,train_8,cal_1,cal_2,cal_3,cal_4,cal_5,cal_6,cal_7,cal_8,test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - name: Retrieve exact original realization
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/download_ablation_artifact.sh expanded-world-${{ matrix.run }}-${{ matrix.phase }} results/original
+      - run: python -u -m ss7lab.architecture_ablation simulate --root results/original --run ${{ matrix.run }} --phase ${{ matrix.phase }} --output results/pair
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ablation-world-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/pair/
+          retention-days: 7
+
+  fit:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        arm: [flat,local,local_no_proc]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ablation-world-${{ matrix.run }}-train_*
+          path: results/worlds
+          merge-multiple: true
+      - run: python -u -m ss7lab.architecture_ablation fit --root results/worlds --run ${{ matrix.run }} --arm ${{ matrix.arm }} --output results/model
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ablation-fit-${{ matrix.run }}-${{ matrix.arm }}
+          path: results/model/
+          retention-days: 30
+
+  score:
+    needs: fit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        arm: [flat,local,local_no_proc]
+        chunk:
+          - {id: 0, p1: cal_1, p2: cal_2, p3: cal_3}
+          - {id: 1, p1: cal_4, p2: cal_5, p3: cal_6}
+          - {id: 2, p1: cal_7, p2: cal_8, p3: test}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: ablation-world-${{ matrix.run }}-${{ matrix.chunk.p1 }}
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          name: ablation-world-${{ matrix.run }}-${{ matrix.chunk.p2 }}
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          name: ablation-world-${{ matrix.run }}-${{ matrix.chunk.p3 }}
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          name: ablation-fit-${{ matrix.run }}-${{ matrix.arm }}
+          path: results/model
+      - run: python -u -m ss7lab.architecture_ablation score --root results/worlds --models results/model --run ${{ matrix.run }} --arm ${{ matrix.arm }} --chunk ${{ matrix.chunk.id }} --output results/score
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ablation-score-${{ matrix.run }}-${{ matrix.arm }}-${{ matrix.chunk.id }}
+          path: results/score/
+          retention-days: 7
+
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        arm: [flat,local,local_no_proc]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ablation-score-${{ matrix.run }}-${{ matrix.arm }}-*
+          path: results/scores
+      - run: python -u -m ss7lab.architecture_ablation evaluate --root results/scores --run ${{ matrix.run }} --arm ${{ matrix.arm }} --output results/eval
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ablation-eval-${{ matrix.run }}-${{ matrix.arm }}
+          path: results/eval/
+          retention-days: 90
+
+  no_peer:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - name: Retrieve frozen HGB ablation and scores by exact ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REP: ${{ matrix.run }}
+        run: |
+          bash scripts/download_ablation_artifact.sh "expanded-fit-$REP-hgb" results/model
+          for phase in cal_{1..8} test; do
+            n="expanded-score-$REP-$phase"
+            bash scripts/download_ablation_artifact.sh "$n" "results/scores/$n"
+          done
+      - run: python -u -m ss7lab.architecture_ablation peer --root results/scores --models results/model --run ${{ matrix.run }} --output results/eval
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ablation-eval-${{ matrix.run }}-no_peer
+          path: results/eval/
+          retention-days: 90
+
+  aggregate:
+    needs: [evaluate,no_peer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install matplotlib==3.10.8 openpyxl==3.1.5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ablation-eval-*
+          path: results/eval
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ablation-world-*-test
+          path: results/transport
+      - name: Retrieve original full-model reference results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/download_ablation_artifact.sh ss7-multiseed34-results results/original
+      - run: python -u -m ss7lab.architecture_ablation_plots --root results/eval --original results/original --transport results/transport --out results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ss7-architecture-ablation36
+          path: results/summary/
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: ss7-architecture-ablation36-figures
+          path: results/summary/plots/
+          retention-days: 90
