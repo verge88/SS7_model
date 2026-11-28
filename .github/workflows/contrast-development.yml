@@ -1,0 +1,221 @@
+name: SS7 v0.12 matched-background contrastive ranking
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/contrast-development.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  control-train:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 41001, profile: moderate}
+          - {seed: 41002, profile: busy}
+          - {seed: 41003, profile: peak}
+          - {seed: 41004, profile: busy}
+          - {seed: 41005, profile: moderate}
+          - {seed: 41006, profile: busy}
+          - {seed: 41007, profile: peak}
+          - {seed: 41008, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --replay --without-truthful --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: traincontrol-${{ matrix.seed }}
+          path: results/world
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 42101, profile: moderate}
+          - {seed: 42102, profile: busy}
+          - {seed: 42103, profile: peak}
+          - {seed: 42104, profile: busy}
+          - {seed: 42105, profile: moderate}
+          - {seed: 42106, profile: busy}
+          - {seed: 42107, profile: peak}
+          - {seed: 42108, profile: busy}
+          - {seed: 42201, profile: moderate}
+          - {seed: 42202, profile: busy}
+          - {seed: 42203, profile: peak}
+          - {seed: 42204, profile: busy}
+          - {seed: 42205, profile: moderate}
+          - {seed: 42206, profile: busy}
+          - {seed: 42207, profile: peak}
+          - {seed: 42208, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --replay --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+          retention-days: 7
+  train:
+    needs: control-train
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [point,contrast]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46125066224
+          github-token: ${{ github.token }}
+          pattern: world-410*
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: traincontrol-*
+          path: results/control
+      - run: |
+          mkdir -p results/worlds/control
+          for p in results/control/traincontrol-*; do
+            mv "$p" "results/worlds/control/world-${p##*-}"
+          done
+      - run: python -u -m ss7lab.contrast_development train --root results/worlds --arm ${{ matrix.arm }} --output results/trained
+      - uses: actions/upload-artifact@v4
+        with:
+          name: contrast-${{ matrix.arm }}
+          path: results/trained
+  score:
+    needs: [train,worlds]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [42101,42102,42103,42104,42105,42106,42107,42108,42201,42202,42203,42204,42205,42206,42207,42208]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/worlds/world-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - uses: actions/download-artifact@v4
+        with:
+          name: contrast-point
+          path: results/contrast/point
+      - uses: actions/download-artifact@v4
+        with:
+          name: contrast-contrast
+          path: results/contrast/contrast
+      - run: python -u -m ss7lab.contrast_development score --root results/worlds --seed ${{ matrix.seed }} --frozen results/frozen --models results/models --prior results/prior --contrastmodels results/contrast --output results/score-${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: score-${{ matrix.seed }}
+          path: results/score-${{ matrix.seed }}
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: score-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46125066224
+          github-token: ${{ github.token }}
+          name: graph-summary
+          path: results/prior11
+      - run: python -u -m ss7lab.contrast_development evaluate --root results/scores --prior results/prior --prior11 results/prior11 --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contrast-summary
+          path: results/summary
