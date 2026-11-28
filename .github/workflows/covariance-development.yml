@@ -1,0 +1,138 @@
+name: SS7 v0.23 covariance-adjusted topology scores and diagnostic frontier
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/covariance-development.yml', 'ss7lab/covariance_development.py', 'tests/test_covariance.py']
+  workflow_dispatch:
+concurrency:
+  group: ss7-covariance-development-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 53101, profile: moderate}
+          - {seed: 53102, profile: busy}
+          - {seed: 53103, profile: peak}
+          - {seed: 53104, profile: busy}
+          - {seed: 53105, profile: moderate}
+          - {seed: 53106, profile: busy}
+          - {seed: 53107, profile: peak}
+          - {seed: 53108, profile: busy}
+          - {seed: 53201, profile: moderate}
+          - {seed: 53202, profile: busy}
+          - {seed: 53203, profile: peak}
+          - {seed: 53204, profile: busy}
+          - {seed: 53205, profile: moderate}
+          - {seed: 53206, profile: busy}
+          - {seed: 53207, profile: peak}
+          - {seed: 53208, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --replay --link-observation --hours 24 --output results/worlds/world-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - run: python -u -m ss7lab.covariance_development score --root results/worlds --seed ${{ matrix.seed }} --frozen results/frozen --models results/models --prior results/prior --output results/score-${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: score-${{ matrix.seed }}
+          path: results/score-${{ matrix.seed }}
+  evaluate:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: score-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46125066224
+          github-token: ${{ github.token }}
+          name: graph-summary
+          path: results/prior11
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46129886420
+          github-token: ${{ github.token }}
+          name: joint-summary
+          path: results/prior14
+      - run: python -u -m ss7lab.covariance_development evaluate --root results/scores --prior results/prior --prior11 results/prior11 --prior14 results/prior14 --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: covariance-summary
+          path: results/summary
