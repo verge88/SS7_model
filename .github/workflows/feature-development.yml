@@ -1,0 +1,213 @@
+name: SS7 v0.26 hierarchical temporal feature ablation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ss7lab/feature_development.py'
+      - 'tests/test_feature_development.py'
+      - '.github/workflows/feature-development.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ss7-feature-development-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 55101, profile: moderate}
+          - {seed: 55102, profile: busy}
+          - {seed: 55103, profile: peak}
+          - {seed: 55104, profile: busy}
+          - {seed: 55105, profile: moderate}
+          - {seed: 55106, profile: busy}
+          - {seed: 55107, profile: peak}
+          - {seed: 55108, profile: busy}
+          - {seed: 55201, profile: moderate}
+          - {seed: 55202, profile: busy}
+          - {seed: 55203, profile: peak}
+          - {seed: 55204, profile: busy}
+          - {seed: 55205, profile: moderate}
+          - {seed: 55206, profile: busy}
+          - {seed: 55207, profile: peak}
+          - {seed: 55208, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --replay --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+
+  train:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [hier, temporal, context, full]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46141061562
+          github-token: ${{ github.token }}
+          pattern: world-510*
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/hard
+      - run: python -u -m ss7lab.feature_development train --root results/worlds --arm ${{ matrix.arm }} --hard results/hard --output results/trained
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feature-${{ matrix.arm }}
+          path: results/trained
+
+  score:
+    needs: [train, worlds]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [55101,55102,55103,55104,55105,55106,55107,55108,55201,55202,55203,55204,55205,55206,55207,55208]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/worlds/world-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: feature-*
+          path: results/features
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46146975642
+          github-token: ${{ github.token }}
+          name: focus-specialist
+          path: results/baseline
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - run: python -u -m ss7lab.feature_development score --root results/worlds --seed ${{ matrix.seed }} --frozen results/frozen --models results/models --prior results/prior --baseline results/baseline --featuremodels results/features --output results/score-${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: score-${{ matrix.seed }}
+          path: results/score-${{ matrix.seed }}
+
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: score-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46125066224
+          github-token: ${{ github.token }}
+          name: graph-summary
+          path: results/prior11
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46129886420
+          github-token: ${{ github.token }}
+          name: joint-summary
+          path: results/prior14
+      - run: python -u -m ss7lab.feature_development evaluate --root results/scores --prior results/prior --prior11 results/prior11 --prior14 results/prior14 --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: feature26-summary
+          path: results/summary
