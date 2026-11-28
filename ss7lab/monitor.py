@@ -15,6 +15,8 @@ def schema(topo,n):
         base+=tuple(("history",d,op,f) for d in ("in","out") for op in OPS for f in HISTORY_FIELDS)
     if getattr(topo,"stage_enabled",False):
         base+=tuple(("stage",d,op,j) for d in ("in","out") for op in OPS for j in range(stage_count(op)))
+    if getattr(topo,"processing_telemetry_enabled",False):
+        base+=(("proc","messages"),("proc","busy_us"),("proc","queue_us"))
     return base
 
 def measured(c,rng,miss=.006,extra=.003):
@@ -111,6 +113,15 @@ def features(c):
             d[k+"_"+op]=math.log1p(c[k,op])
     return d
 
+def processor_features(c):
+    """Generic node processing health derived only from local KIE counters."""
+    messages=float(c["proc","messages"])
+    busy_ms=float(c["proc","busy_us"])/1000.
+    queue_ms=float(c["proc","queue_us"])/1000.
+    return {"proc_messages":math.log1p(messages),
+            "proc_busy_ms":math.log1p(busy_ms),
+            "proc_queue_ms":math.log1p(queue_ms)}
+
 def residual(a,b):
     return abs(a-b)/max(a+b,1)
 
@@ -176,12 +187,16 @@ def observe(h,epoch,include_tap=True):
     for n in topo.monitored:
         row={"nid":n,"role":topo.nodes[n].role}
         row.update({"local_"+k:v for k,v in features(h.local[n]).items()})
+        if getattr(topo,"processing_telemetry_enabled",False):
+            row.update({"local_"+k:v for k,v in processor_features(h.local[n]).items()})
         if getattr(topo,"context_enabled",False):row.update({"local_"+k:v for k,v in context_features(h.local[n]).items()})
         if getattr(topo,"flow_history_enabled",False):row.update({"local_"+k:v for k,v in history_features(h.local[n]).items()})
         stamp,c=h.last.get(n,(-1,Counter()))
         row["kie_age"]=epoch-stamp if stamp>=0 else np.nan
         row["kie_received"]=int(n in h.fresh);row["kie_rtt"]=h.rtt.get(n,np.nan)
         row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in features(c).items()})
+        if getattr(topo,"processing_telemetry_enabled",False):
+            row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in processor_features(c).items()})
         if getattr(topo,"context_enabled",False):row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in context_features(c).items()})
         if getattr(topo,"flow_history_enabled",False):row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in history_features(c).items()})
         for op in OPS:

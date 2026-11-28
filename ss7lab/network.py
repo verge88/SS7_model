@@ -101,9 +101,20 @@ class Engine:
         # on its separately provisioned management path.
         ready=max(self.now,self.processor_free[u]) if kind=="data" else self.now
         stress=float(self.processor_stress.get(u,0.)) if kind=="data" else 0.
-        if stress>0:
-            ready += count*(.0007+.0035*min(stress,1.5))
-            self.processor_free[u]=ready
+        if kind=="data":
+            wait=max(ready-self.now,0.)
+            extra=count*(.0007+.0035*min(stress,1.5)) if stress>0 else 0.
+            if getattr(self.topo,"processing_telemetry_enabled",False):
+                # Ordinary node-health telemetry. A small baseline busy time is
+                # present for all forwarded traffic; compromise adds processing
+                # work and any carried backlog becomes observable.
+                base=count*.00012
+                self.count(u,("proc","messages"),count)
+                self.count(u,("proc","busy_us"),int(round((base+extra)*1e6)))
+                self.count(u,("proc","queue_us"),int(round(wait*1e6)))
+            if extra>0:
+                ready += extra
+                self.processor_free[u]=ready
         start=max(ready,self.free[k])
         if k in self.failed or start-self.now+service>1.5:
             self.drops[kind]+=count

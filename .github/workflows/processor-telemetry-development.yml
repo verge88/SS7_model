@@ -1,0 +1,248 @@
+name: SS7 v0.28 KIE processor telemetry role specialists
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ss7lab/network.py'
+      - 'ss7lab/monitor.py'
+      - 'ss7lab/simulator.py'
+      - 'ss7lab/processor_telemetry_development.py'
+      - 'tests/test_processor_telemetry_development.py'
+      - '.github/workflows/processor-telemetry-development.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ss7-processor-telemetry-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+
+  train_worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 58001, profile: moderate}
+          - {seed: 58002, profile: busy}
+          - {seed: 58003, profile: peak}
+          - {seed: 58004, profile: busy}
+          - {seed: 58005, profile: moderate}
+          - {seed: 58006, profile: busy}
+          - {seed: 58007, profile: peak}
+          - {seed: 58008, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --replay --node-processing --processing-telemetry --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+
+  eval_worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 58101, profile: moderate}
+          - {seed: 58102, profile: busy}
+          - {seed: 58103, profile: peak}
+          - {seed: 58104, profile: busy}
+          - {seed: 58105, profile: moderate}
+          - {seed: 58106, profile: busy}
+          - {seed: 58107, profile: peak}
+          - {seed: 58108, profile: busy}
+          - {seed: 58201, profile: moderate}
+          - {seed: 58202, profile: busy}
+          - {seed: 58203, profile: peak}
+          - {seed: 58204, profile: busy}
+          - {seed: 58205, profile: moderate}
+          - {seed: 58206, profile: busy}
+          - {seed: 58207, profile: peak}
+          - {seed: 58208, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --replay --node-processing --processing-telemetry --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+
+  train:
+    needs: train_worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [proc, proc_temporal]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: world-580*
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/hard
+      - run: python -u -m ss7lab.processor_telemetry_development train --root results/worlds --arm ${{ matrix.arm }} --hard results/hard --output results/trained
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telemetry-${{ matrix.arm }}
+          path: results/trained
+
+  score:
+    needs: [train, eval_worlds]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [58101,58102,58103,58104,58105,58106,58107,58108,58201,58202,58203,58204,58205,58206,58207,58208]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/worlds/world-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: telemetry-*
+          path: results/telemetry
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46146975642
+          github-token: ${{ github.token }}
+          name: focus-specialist
+          path: results/baseline
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46151384295
+          github-token: ${{ github.token }}
+          name: processing-temporal
+          path: results/v27
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - run: python -u -m ss7lab.processor_telemetry_development score --root results/worlds --seed ${{ matrix.seed }} --frozen results/frozen --models results/models --prior results/prior --baseline results/baseline --v27 results/v27 --telemetrymodels results/telemetry --output results/score-${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: score-${{ matrix.seed }}
+          path: results/score-${{ matrix.seed }}
+
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: score-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46125066224
+          github-token: ${{ github.token }}
+          name: graph-summary
+          path: results/prior11
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46129886420
+          github-token: ${{ github.token }}
+          name: joint-summary
+          path: results/prior14
+      - run: python -u -m ss7lab.processor_telemetry_development evaluate --root results/scores --prior results/prior --prior11 results/prior11 --prior14 results/prior14 --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: telemetry28-summary
+          path: results/summary
