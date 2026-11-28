@@ -102,13 +102,26 @@ def fit(root,out,arm,hard_path):
     for role,q in all_data.items():
         x=np.concatenate([v[0] for v in q]);y=np.concatenate([v[1] for v in q])
         w=np.concatenate([v[2] for v in q]);w*=len(w)/w.sum()
+        # sklearn 1.8 HistGradientBoosting may reject a feature that has only
+        # one finite value inside a role. Such columns contain no role-local
+        # information anyway, so prune only constant/all-missing columns here.
+        finite=np.isfinite(x);count=finite.sum(axis=0)
+        lo=np.full(x.shape[1],np.nan);hi=np.full(x.shape[1],np.nan)
+        valid=count>0
+        if valid.any():
+            lo[valid]=np.nanmin(x[:,valid],axis=0)
+            hi[valid]=np.nanmax(x[:,valid],axis=0)
+        keep=(count>=2)&(lo<hi)
+        role_cols=[c for c,k in zip(cols,keep) if k]
+        assert role_cols and keep.sum()<len(cols),(role,int(keep.sum()),len(cols))
+        x=x[:,keep]
         m=HistGradientBoostingClassifier(
             max_iter=90,max_leaf_nodes=15,min_samples_leaf=40,
             l2_regularization=9,learning_rate=.07,
             early_stopping=False,random_state=57270)
         m.fit(x,y.astype(int),sample_weight=w)
-        models[role]=(cols,m)
-        print("FIT",arm,role,len(x),int(y.sum()),len(cols),flush=True)
+        models[role]=(role_cols,m)
+        print("FIT",arm,role,len(x),int(y.sum()),len(role_cols),len(cols)-len(role_cols),flush=True)
     joblib.dump(models,out/(arm+".joblib"),compress=2)
     (out/"features.json").write_text(json.dumps(dict(
         arm=arm,train=TRAIN,features=cols,roles=ROLES,

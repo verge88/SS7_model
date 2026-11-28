@@ -1,14 +1,6 @@
 name: SS7 v0.27 target-local processing degradation and role specialists
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'ss7lab/network.py'
-      - 'ss7lab/simulator.py'
-      - 'ss7lab/processing_development.py'
-      - 'tests/test_processing_development.py'
-      - '.github/workflows/processing-development.yml'
   workflow_dispatch:
 
 concurrency:
