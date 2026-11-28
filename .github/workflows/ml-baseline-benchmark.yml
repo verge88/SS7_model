@@ -1,0 +1,267 @@
+name: SS7 v0.31 controlled ML baseline benchmark
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ss7lab/ml_baseline_benchmark.py'
+      - 'tests/test_ml_baseline_benchmark.py'
+      - '.github/workflows/ml-baseline-benchmark.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ss7-ml-baseline-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "1"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 61101, profile: moderate}
+          - {seed: 61102, profile: busy}
+          - {seed: 61103, profile: peak}
+          - {seed: 61104, profile: busy}
+          - {seed: 61105, profile: moderate}
+          - {seed: 61106, profile: busy}
+          - {seed: 61107, profile: peak}
+          - {seed: 61108, profile: busy}
+          - {seed: 61201, profile: moderate}
+          - {seed: 61202, profile: busy}
+          - {seed: 61203, profile: peak}
+          - {seed: 61204, profile: busy}
+          - {seed: 61205, profile: moderate}
+          - {seed: 61206, profile: busy}
+          - {seed: 61207, profile: peak}
+          - {seed: 61208, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --replay --node-processing --processing-telemetry --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+
+  sample:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [58001,58002,58003,58004,58005,58006,58007,58008]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46152506844
+          github-token: ${{ github.token }}
+          name: world-${{ matrix.seed }}
+          path: results/worlds/world-${{ matrix.seed }}
+      - run: python -u -m ss7lab.ml_baseline_benchmark sample --root results/worlds --seed ${{ matrix.seed }} --output results/sample
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-sample-${{ matrix.seed }}
+          path: |
+            results/sample/sample.npz
+            results/sample/columns.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-sequence-${{ matrix.seed }}
+          path: results/sample/sequence.npz
+
+  fit:
+    needs: sample
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [logistic,rf,svm_rbf_approx,isolation_forest,xgboost,catboost,hgb_kie,hgb_local,hgb_report_only,lstm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - if: matrix.arm == 'xgboost'
+        run: pip install xgboost==3.1.1
+      - if: matrix.arm == 'catboost'
+        run: pip install catboost==1.2.8
+      - if: matrix.arm == 'lstm'
+        run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: benchmark-sample-*
+          path: results/train
+      - if: matrix.arm == 'lstm'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: benchmark-sequence-*
+          path: results/train
+      - run: python -u -m ss7lab.ml_baseline_benchmark fit --root results/train --arm ${{ matrix.arm }} --output results/model
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-model-${{ matrix.arm }}
+          path: results/model
+
+  score:
+    needs: [worlds, fit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [61101,61102,61103,61104,61105,61106,61107,61108,61201,61202,61203,61204,61205,61206,61207,61208]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt xgboost==3.1.1 catboost==1.2.8
+      - uses: actions/download-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/worlds/world-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46153992610
+          github-token: ${{ github.token }}
+          pattern: irsf29-*
+          path: results/irsfmodels
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46152506844
+          github-token: ${{ github.token }}
+          name: telemetry-proc
+          path: results/proc
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - run: python -u -m ss7lab.irsf_development score --root results/worlds --seed ${{ matrix.seed }} --frozen results/frozen --models results/models --prior results/prior --proc results/proc --irsfmodels results/irsfmodels --output results/score-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: benchmark-model-*
+          path: results/baselines
+      - run: python -u -m ss7lab.ml_baseline_benchmark score --root results/worlds --seed ${{ matrix.seed }} --models results/baselines --output results/score-${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: score-${{ matrix.seed }}
+          path: results/score-${{ matrix.seed }}
+
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [logistic,rf,svm_rbf_approx,isolation_forest,xgboost,catboost,hgb_kie,hgb_local,hgb_report_only,lstm,hmc_fixed,hmc_matched_cal]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: score-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46153992610
+          github-token: ${{ github.token }}
+          name: irsf29-summary
+          path: results/prior29
+      - run: python -u -m ss7lab.ml_baseline_benchmark evaluate --root results/scores --prior results/prior29 --arm ${{ matrix.arm }} --output results/eval
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-eval-${{ matrix.arm }}
+          path: results/eval
+
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: benchmark-eval-*
+          path: results/eval
+      - run: python -u -m ss7lab.ml_baseline_benchmark aggregate --root results/eval --output results/summary
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ml-benchmark-summary
+          path: results/summary
