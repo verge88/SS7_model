@@ -102,7 +102,7 @@ jobs:
       - run: pip install -r requirements.txt
       - uses: actions/download-artifact@v4
         with:
-          pattern: world-480*
+          pattern: world-510*
           path: results/worlds
       - run: python -u -m ss7lab.rank_development train --root results/worlds --arm ${{ matrix.arm }} --output results/trained
       - uses: actions/upload-artifact@v4
