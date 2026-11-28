@@ -2,7 +2,7 @@
 import struct,hmac,hashlib,math
 from collections import Counter
 import numpy as np
-from .network import OPS,DT
+from .network import OPS,DT,stage_count
 from .flow_history import HISTORY_FIELDS,history_features
 
 CONTEXT_FIELDS=("pairs","sources","destinations","top_share","entropy","external_share")
@@ -13,6 +13,8 @@ def schema(topo,n):
         base+=tuple(("context",d,op,f) for d in ("in","out") for op in OPS for f in CONTEXT_FIELDS)
     if getattr(topo,"flow_history_enabled",False):
         base+=tuple(("history",d,op,f) for d in ("in","out") for op in OPS for f in HISTORY_FIELDS)
+    if getattr(topo,"stage_enabled",False):
+        base+=tuple(("stage",d,op,j) for d in ("in","out") for op in OPS for j in range(stage_count(op)))
     return base
 
 def measured(c,rng,miss=.006,extra=.003):
@@ -159,6 +161,10 @@ def edge_context(topo,n,fresh,peer=False):
                 result[stem+"_role_"+role]=float(sum(v for p,v in zip(available,q) if topo.nodes[p].role==role)) if len(q) else np.nan
     return result
 
+def stage_features(c):
+    return {"stage_reported_"+d+"_"+op+"_"+str(j):math.log1p(c["stage",d,op,j])
+        for d in ("in","out") for op in OPS for j in range(stage_count(op))}
+
 def observe(h,epoch,include_tap=True):
     topo=h.e.topo;out=[]
     # Independent, imperfect tap observations, restricted to an explicitly
@@ -198,6 +204,8 @@ def observe(h,epoch,include_tap=True):
             row["tap_signed_"+op]=(tb-ta)/math.sqrt(1+.02*(ta+tb)) if taps else np.nan
         peers=[features(h.fresh[p])["log_in"] for p in h.fresh if p!=n and topo.nodes[p].zone==topo.nodes[n].zone and topo.nodes[p].role==topo.nodes[n].role]
         row["zone_in"]=features(c)["log_in"]-np.median(peers) if peers and n in h.fresh else np.nan
+        if getattr(topo,"stage_enabled",False):
+            row.update({k:v if n in h.fresh else np.nan for k,v in stage_features(c).items()})
         if getattr(topo,"edge_context_enabled",False):
             row.update(edge_context(topo,n,h.fresh))
             row.update(edge_context(topo,n,h.fresh,True))

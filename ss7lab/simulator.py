@@ -49,7 +49,7 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False):
     assert not without_truthful or replay
     assert profile in ("legacy","moderate","busy","peak")
     context=profile!="legacy"
@@ -57,6 +57,8 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
     topo=Topology(seed);e=Engine(topo,seed+100000);h=Hierarchy(e,seed)
     topo.context_enabled=context;e.flow_observation=context
     topo.edge_context_enabled=edge_context
+    assert not stage or context
+    topo.stage_enabled=stage;e.stage_observation=stage
     assert not flow_history or context
     topo.flow_history_enabled=flow_history
     histories={n:FlowHistory() for n in topo.monitored} if flow_history else {}
@@ -153,12 +155,15 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
                     # Observe flow counts independently and apply the same report
                     # distortion to all raw counts before computing summaries.
                     flow=measured(e.flow[epoch,n],np.random.default_rng(np.random.SeedSequence([seed,601,epoch,n])))
-                    ep=labels.get(n)
+                    ep=labels.get(n);frac=1.
                     if ep is not None and ep.kind=="compromise" and ep.mode!="truthful":
                         frac=.72 if ep.mode=="partial" else float(reports.uniform(.65,.97))
                         c=Counter({k:int(round(v*frac)) for k,v in c.items()})
                         flow=Counter({k:int(round(v*frac)) for k,v in flow.items()})
                     c.update(summarize_flows(topo,flow))
+                    if stage:
+                        stage_counts=measured(e.stage_stats[epoch,n],np.random.default_rng(np.random.SeedSequence([seed,602,epoch,n])))
+                        c.update({k:int(round(v*frac)) for k,v in stage_counts.items()})
                     if flow_history:c.update(histories[n].push(epoch,flow))
                     claimed[n]=c
                 else:claimed[n]=claimed_report(c,labels.get(n),reports)
@@ -172,12 +177,12 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
                 rows.append(row)
             # One epoch is final after its end; no future leakage in observations.
             for n in topo.nodes:
-                e.stats.pop((epoch,n),None);e.tap.pop((epoch,n),None);e.flow.pop((epoch,n),None)
+                e.stats.pop((epoch,n),None);e.tap.pop((epoch,n),None);e.flow.pop((epoch,n),None);e.stage_stats.pop((epoch,n),None)
     df=pd.DataFrame(rows).sort_values(["nid","t"]).reset_index(drop=True)
     assert not df.duplicated(["nid","t"]).any()
     for x in eps:
         if x.kind in CLASSES and x.id not in suppressed:assert (df.episode==x.id).sum()==x.stop-x.start
-    metrics={"seed":seed,"hours":hours,"profile":profile,"flow_history":flow_history,"traffic_scale":scale,"polls":h.issued,"received":h.received,
+    metrics={"seed":seed,"hours":hours,"profile":profile,"flow_history":flow_history,"traffic_scale":scale,"stage_enabled":stage,"polls":h.issued,"received":h.received,
              "management_bytes":h.management_bytes,"scenario_windows":dict(attempts),"supported_windows":dict(supported),"drops":dict(e.drops),"sent_hops":dict(e.sent),
              "kie_wire_bytes":sum(v for (k,c),v in e.bits.items() if c=="kie")/8,
              "max_kie_util":max((e.bits[k,"kie"]/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0),
@@ -191,8 +196,8 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--seed",type=int,required=True);p.add_argument("--hours",type=int,default=24)
-    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");p.add_argument("--replay",action="store_true");p.add_argument("--without-truthful",action="store_true");p.add_argument("--edge-context",action="store_true");a=p.parse_args()
-    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history,a.replay,a.without_truthful,a.edge_context);a.output.mkdir(parents=True,exist_ok=True)
+    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");p.add_argument("--replay",action="store_true");p.add_argument("--without-truthful",action="store_true");p.add_argument("--edge-context",action="store_true");p.add_argument("--stage",action="store_true");a=p.parse_args()
+    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history,a.replay,a.without_truthful,a.edge_context,a.stage);a.output.mkdir(parents=True,exist_ok=True)
     d.to_pickle(a.output/"observed.pkl");(a.output/"truth.json").write_text(json.dumps([asdict(x) for x in e]))
     (a.output/"transport.json").write_text(json.dumps(m,indent=2));print(m,flush=True)
 if __name__=="__main__":main()
