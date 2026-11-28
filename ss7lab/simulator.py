@@ -8,6 +8,7 @@ import pandas as pd
 from .network import Topology,Engine,OPS,DT
 from .monitor import Hierarchy,observe,measured,summarize_flows
 from .flow_history import FlowHistory
+from .link_observation import link_snapshot
 
 CLASSES=("sms_interception","location_tracking","signalling_dos","irsf","compromise")
 @dataclass(frozen=True)
@@ -49,7 +50,7 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False):
     assert not without_truthful or replay
     assert not exposure or replay
     assert not episode_exposure or replay
@@ -63,6 +64,7 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
     topo.stage_enabled=stage;e.stage_observation=stage
     e.exposure_enabled=exposure;exposure_rows=[]
     e.episode_exposure_enabled=episode_exposure;episode_exposure_rows=[]
+    links=sorted(topo.links);link_rows=[]
     assert not flow_history or context
     topo.flow_history_enabled=flow_history
     histories={n:FlowHistory() for n in topo.monitored} if flow_history else {}
@@ -181,6 +183,7 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
                 rows.append(row)
                 if exposure:
                     exposure_rows.append((n,epoch,int(e.exposure.pop((epoch,n),0))))
+            if link_observation:link_rows.append(link_snapshot(topo,h.fresh,links))
             if episode_exposure:
                 episode_exposure_rows.extend((eid,n,epoch,int(v)) for (eid,n),v in e.episode_exposure.pop(epoch,{}).items() if n in topo.monitored)
             # One epoch is final after its end; no future leakage in observations.
@@ -202,16 +205,20 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         metrics["audit"]={str(x.id):dict(e.audit[x.id]) for x in eps if x.kind in CLASSES}
     if exposure:metrics["exposure_rows"]=exposure_rows
     if episode_exposure:metrics["episode_exposure_rows"]=episode_exposure_rows
+    if link_observation:metrics["link_reports"]=(np.asarray(links,np.int32),np.asarray(link_rows,np.float32))
     return df,eps,metrics
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--seed",type=int,required=True);p.add_argument("--hours",type=int,default=24)
-    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");p.add_argument("--replay",action="store_true");p.add_argument("--without-truthful",action="store_true");p.add_argument("--edge-context",action="store_true");p.add_argument("--stage",action="store_true");p.add_argument("--exposure",action="store_true");p.add_argument("--episode-exposure",action="store_true");a=p.parse_args()
-    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history,a.replay,a.without_truthful,a.edge_context,a.stage,a.exposure,a.episode_exposure);a.output.mkdir(parents=True,exist_ok=True)
+    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");p.add_argument("--replay",action="store_true");p.add_argument("--without-truthful",action="store_true");p.add_argument("--edge-context",action="store_true");p.add_argument("--stage",action="store_true");p.add_argument("--exposure",action="store_true");p.add_argument("--episode-exposure",action="store_true");p.add_argument("--link-observation",action="store_true");a=p.parse_args()
+    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history,a.replay,a.without_truthful,a.edge_context,a.stage,a.exposure,a.episode_exposure,a.link_observation);a.output.mkdir(parents=True,exist_ok=True)
     if a.exposure:
         pd.DataFrame(m.pop("exposure_rows"),columns=["nid","t","exposed_messages"]).to_pickle(a.output/"exposure.pkl")
     if a.episode_exposure:
         pd.DataFrame(m.pop("episode_exposure_rows"),columns=["episode","nid","t","messages"]).to_pickle(a.output/"episode_exposure.pkl")
+    if a.link_observation:
+        links,counts=m.pop("link_reports")
+        np.savez_compressed(a.output/"link_reports.npz",links=links,counts=counts)
     d.to_pickle(a.output/"observed.pkl");(a.output/"truth.json").write_text(json.dumps([asdict(x) for x in e]))
     (a.output/"transport.json").write_text(json.dumps(m,indent=2));print(m,flush=True)
 if __name__=="__main__":main()
