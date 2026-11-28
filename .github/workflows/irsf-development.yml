@@ -1,0 +1,201 @@
+name: SS7 v0.29 SP IRSF specialist on fresh worlds
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ss7lab/irsf_development.py'
+      - 'tests/test_irsf_development.py'
+      - '.github/workflows/irsf-development.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ss7-irsf-development-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 59101, profile: moderate}
+          - {seed: 59102, profile: busy}
+          - {seed: 59103, profile: peak}
+          - {seed: 59104, profile: busy}
+          - {seed: 59105, profile: moderate}
+          - {seed: 59106, profile: busy}
+          - {seed: 59107, profile: peak}
+          - {seed: 59108, profile: busy}
+          - {seed: 59201, profile: moderate}
+          - {seed: 59202, profile: busy}
+          - {seed: 59203, profile: peak}
+          - {seed: 59204, profile: busy}
+          - {seed: 59205, profile: moderate}
+          - {seed: 59206, profile: busy}
+          - {seed: 59207, profile: peak}
+          - {seed: 59208, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --replay --node-processing --processing-telemetry --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+
+  train:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [service, context, temporal]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46152506844
+          github-token: ${{ github.token }}
+          pattern: world-580*
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/hard
+      - run: python -u -m ss7lab.irsf_development train --root results/worlds --arm ${{ matrix.arm }} --hard results/hard --output results/trained
+      - uses: actions/upload-artifact@v4
+        with:
+          name: irsf29-${{ matrix.arm }}
+          path: results/trained
+
+  score:
+    needs: [train, worlds]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [59101,59102,59103,59104,59105,59106,59107,59108,59201,59202,59203,59204,59205,59206,59207,59208]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/worlds/world-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: irsf29-*
+          path: results/irsfmodels
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46152506844
+          github-token: ${{ github.token }}
+          name: telemetry-proc
+          path: results/proc
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - run: python -u -m ss7lab.irsf_development score --root results/worlds --seed ${{ matrix.seed }} --frozen results/frozen --models results/models --prior results/prior --proc results/proc --irsfmodels results/irsfmodels --output results/score-${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: score-${{ matrix.seed }}
+          path: results/score-${{ matrix.seed }}
+
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: score-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46152506844
+          github-token: ${{ github.token }}
+          name: telemetry28-summary
+          path: results/prior28
+      - run: python -u -m ss7lab.irsf_development evaluate --root results/scores --prior28 results/prior28 --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: irsf29-summary
+          path: results/summary
