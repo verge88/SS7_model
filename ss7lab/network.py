@@ -103,7 +103,8 @@ class Engine:
         stress=float(self.processor_stress.get(u,0.)) if kind=="data" else 0.
         if kind=="data":
             wait=max(ready-self.now,0.)
-            extra=count*(.0007+.0035*min(stress,1.5)) if stress>0 else 0.
+            extra=count*(.0007+.0035*min(stress,1.5))*getattr(self,"processor_extra_scale",1.) if stress>0 else 0.
+            extra+=count*getattr(self,"processor_background",{}).get(u,0.)
             if getattr(self.topo,"processing_telemetry_enabled",False):
                 # Ordinary node-health telemetry. A small baseline busy time is
                 # present for all forwarded traffic; compromise adds processing
@@ -184,7 +185,9 @@ class Engine:
                 if ok:
                     lag=0.15 if op in ("voice","intl_voice") and i==2 else .01
                     if self.holding_rng is not None and op in ("voice","intl_voice") and i==2:
-                        lag=float(np.clip(self.holding_rng.lognormal(np.log(70.),.8),5.,600.))
+                        sampler=getattr(self,"holding_sampler",None)
+                        lag=float(sampler(self.holding_rng) if sampler is not None else np.clip(self.holding_rng.lognormal(np.log(70.),.8),5.,600.))
+                        if hasattr(self,"holding_draws"):self.holding_draws.append((lag,n))
                     self.at(self.now+lag,step,i+1)
                 else:
                     self.count(a,("timeout",op),n)

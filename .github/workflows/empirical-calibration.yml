@@ -1,0 +1,330 @@
+name: SS7 v0.37 empirical holding-time calibration and sensitivity
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ss7lab/empirical_calibration.py'
+      - 'ss7lab/empirical_calibration_plots.py'
+      - 'tests/test_empirical_calibration.py'
+      - '.github/workflows/empirical-calibration.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ss7-empirical-calibration-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  calibrate:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -u -m ss7lab.empirical_calibration calibrate --output results/config
+      - uses: actions/upload-artifact@v4
+        with:
+          name: empirical-calibration-config
+          path: results/config/
+          retention-days: 90
+
+  validation:
+    needs: calibrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: empirical-calibration-config
+          path: results/config
+      - run: python -u -m ss7lab.empirical_calibration validate --run ${{ matrix.run }} --config results/config/calibration.json --output results/validation
+      - uses: actions/upload-artifact@v4
+        with:
+          name: empirical-validation-${{ matrix.run }}
+          path: results/validation/
+          retention-days: 90
+
+  worlds:
+    needs: calibrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        phase: [train_1,train_2,train_3,train_4,train_5,train_6,train_7,train_8,stack,cal_1,cal_2,cal_3,cal_4,cal_5,cal_6,cal_7,cal_8,test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: empirical-calibration-config
+          path: results/config
+      - run: python -u -m ss7lab.empirical_calibration world --run ${{ matrix.run }} --phase ${{ matrix.phase }} --config results/config/calibration.json --output results/worlds
+      - uses: actions/upload-artifact@v4
+        with:
+          name: expanded-world-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/worlds/
+          retention-days: 7
+
+  prepare:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: expanded-world-${{ matrix.run }}-train_*
+          path: results/worlds
+          merge-multiple: true
+      - run: python -u -m ss7lab.empirical_calibration benchmark prepare --root results/worlds --run ${{ matrix.run }} --output results/train
+      - uses: actions/upload-artifact@v4
+        with:
+          name: expanded-train-${{ matrix.run }}
+          path: results/train
+          retention-days: 7
+
+  fit:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        group: [neural,classic,hgb]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: expanded-train-${{ matrix.run }}
+          path: results/train
+      - run: python -u -m ss7lab.empirical_calibration benchmark fit --root results/train --run ${{ matrix.run }} --group ${{ matrix.group }} --output results/model
+      - uses: actions/upload-artifact@v4
+        with:
+          name: expanded-fit-${{ matrix.run }}-${{ matrix.group }}
+          path: results/model
+          retention-days: 30
+
+  score:
+    needs: fit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        phase: [stack,cal_1,cal_2,cal_3,cal_4,cal_5,cal_6,cal_7,cal_8,test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: expanded-world-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: expanded-fit-${{ matrix.run }}-*
+          path: results/models
+      - run: python -u -m ss7lab.empirical_calibration benchmark score --root results/worlds --models results/models --run ${{ matrix.run }} --phase ${{ matrix.phase }} --output results/score
+      - uses: actions/upload-artifact@v4
+        with:
+          name: expanded-score-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/score
+          retention-days: 7
+
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: expanded-score-${{ matrix.run }}-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: expanded-fit-${{ matrix.run }}-*
+          path: results/models
+      - run: python -u -m ss7lab.empirical_calibration benchmark evaluate --root results/scores --models results/models --run ${{ matrix.run }} --output results/run
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: multiseed-run-${{ matrix.run }}
+          path: results/run/
+          retention-days: 90
+
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install matplotlib==3.10.8 openpyxl==3.1.5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: multiseed-run-*
+          path: results/runs
+      - run: python -u -m ss7lab.expanded_multiseed_plots --root results/runs --out results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ss7-multiseed37-results
+          path: results/summary/
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: ss7-multiseed37-figures
+          path: results/summary/plots/
+          retention-days: 90
+
+  sensitivity:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        condition: [weak,zero,background]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: empirical-calibration-config
+          path: results/config
+      - uses: actions/download-artifact@v4
+        with:
+          name: expanded-fit-${{ matrix.run }}-hgb
+          path: results/model
+      - uses: actions/download-artifact@v4
+        with:
+          name: expanded-world-${{ matrix.run }}-test
+          path: results/reference
+      - uses: actions/download-artifact@v4
+        with:
+          name: multiseed-run-${{ matrix.run }}
+          path: results/reference
+      - run: python -u -m ss7lab.empirical_calibration sensitivity --run ${{ matrix.run }} --condition ${{ matrix.condition }} --config results/config/calibration.json --models results/model --reference results/reference --output results/sensitivity
+      - uses: actions/upload-artifact@v4
+        with:
+          name: empirical-sensitivity-${{ matrix.run }}-${{ matrix.condition }}
+          path: |
+            results/sensitivity/metrics.csv
+            results/sensitivity/episodes.csv
+          retention-days: 90
+
+  empirical_summary:
+    needs: [aggregate,validation,sensitivity]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: empirical-calibration-config
+          path: results/config
+      - run: pip install matplotlib==3.10.8 openpyxl==3.1.5
+      - uses: actions/download-artifact@v4
+        with:
+          name: ss7-multiseed37-results
+          path: results/benchmark
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: empirical-validation-*
+          path: results/validation
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: empirical-sensitivity-*
+          path: results/sensitivity
+      - run: python -u -m ss7lab.empirical_calibration_plots --root results/benchmark --validation results/validation --sensitivity results/sensitivity --config results/config --out results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ss7-empirical-calibration37
+          path: results/summary/
+          retention-days: 90

@@ -50,7 +50,7 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False):
     assert not without_truthful or replay
     assert not exposure or replay
     assert not episode_exposure or replay
@@ -71,6 +71,11 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
     topo.flow_history_enabled=flow_history
     histories={n:FlowHistory() for n in topo.monitored} if flow_history else {}
     if context:e.holding_rng=np.random.default_rng(seed+500000)
+    if holding_sampler is not None:e.holding_sampler=holding_sampler
+    if calibration_audit:e.holding_draws=[]
+    e.processor_extra_scale=float(processor_extra_scale)
+    proc_rng=np.random.default_rng(seed+920000)
+    hourly=[];prev_bits={}
     rng=np.random.default_rng(seed+200000);traffic=np.random.default_rng(seed+300000)
     reports=np.random.default_rng(seed+400000)
     windows=int(hours*3600/DT);assert windows>=240
@@ -98,6 +103,9 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
             if replay and background:digest.update(repr((when,a,b,op,n,choice)).encode())
             e.at(when,e.transaction,a,b,op,n,choice,audit)
     def workload(w):
+        if benign_processor_noise:
+            # Uncalibrated independent background-work sensitivity; no labels.
+            e.processor_background={n:float(.00012*proc_rng.lognormal(-.5,.9)+(0.0015 if proc_rng.random()<.03 else 0.)) for n in topo.monitored}
         incidents=active[w];by={x.node:x for x in incidents}
         # Optional v0.27 surrogate: compromise causes node-local processing
         # capacity loss independent of report honesty. Attack counts, targets,
@@ -182,6 +190,10 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
                 else:claimed[n]=claimed_report(c,labels.get(n),reports)
             h.poll(epoch,claimed)
         e.run((w+1)*DT)
+        if calibration_audit and (w+1)%120==0:
+            for k,(cap,_) in topo.links.items():
+                if topo.nodes[k[0]].role=="SP" and topo.nodes[k[1]].role=="STP" or topo.nodes[k[1]].role=="SP" and topo.nodes[k[0]].role=="STP":
+                    bits=e.bits[k,"data"];hourly.append((w//120,k[0],k[1],(bits-prev_bits.get(k,0))/(cap*3600)));prev_bits[k]=bits
         if w>0:
             for row in observe(h,epoch):
                 n=row["nid"];x=labels.get(n)
@@ -205,6 +217,9 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
              "kie_wire_bytes":sum(v for (k,c),v in e.bits.items() if c=="kie")/8,
              "max_kie_util":max((e.bits[k,"kie"]/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0),
              "max_total_util":max((sum(e.bits[k,c] for c in ("kie","data"))/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0)}
+    if calibration_audit:
+        metrics["holding_draws"]=e.holding_draws
+        metrics["hourly_access_util"]=hourly
     if replay:
         metrics["background_digest"]=digest.hexdigest()
         metrics["suppressed"]=sorted(suppressed)
