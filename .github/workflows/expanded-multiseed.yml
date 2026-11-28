@@ -1,0 +1,217 @@
+name: SS7 v0.34 expanded independent training and calibration
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ss7lab/expanded_multiseed.py'
+      - 'ss7lab/expanded_multiseed_plots.py'
+      - 'tests/test_expanded_multiseed.py'
+      - '.github/workflows/expanded-multiseed.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ss7-expanded-multiseed-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        phase: [train_1,train_2,train_3,train_4,train_5,train_6,train_7,train_8,stack,cal_1,cal_2,cal_3,cal_4,cal_5,cal_6,cal_7,cal_8,test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - name: Simulate independent world
+        env:
+          REPEAT: ${{ matrix.run }}
+          PHASE: ${{ matrix.phase }}
+        run: |
+          phases=(train_1 train_2 train_3 train_4 train_5 train_6 train_7 train_8 stack cal_1 cal_2 cal_3 cal_4 cal_5 cal_6 cal_7 cal_8 test)
+          profiles=(moderate busy peak)
+          for slot in "${!phases[@]}"; do
+            if [ "${phases[$slot]}" = "$PHASE" ]; then break; fi
+          done
+          seed=$((65000+100*slot+REPEAT))
+          i=$(((REPEAT-1)%3))
+          if [[ "$PHASE" == train_* || "$PHASE" == cal_* ]]; then i=$(((i+slot)%3)); fi
+          python -u -m ss7lab.simulator --seed "$seed" --profile "${profiles[$i]}" --replay --node-processing --processing-telemetry --hours 24 --output "results/world-$seed"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: expanded-world-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/
+          retention-days: 7
+
+  prepare:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: expanded-world-${{ matrix.run }}-train_*
+          path: results/worlds
+          merge-multiple: true
+      - run: python -u -m ss7lab.expanded_multiseed prepare --root results/worlds --run ${{ matrix.run }} --output results/train
+      - uses: actions/upload-artifact@v4
+        with:
+          name: expanded-train-${{ matrix.run }}
+          path: results/train
+          retention-days: 7
+
+  fit:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        group: [neural,classic,hgb]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: expanded-train-${{ matrix.run }}
+          path: results/train
+      - run: python -u -m ss7lab.expanded_multiseed fit --root results/train --run ${{ matrix.run }} --group ${{ matrix.group }} --output results/model
+      - uses: actions/upload-artifact@v4
+        with:
+          name: expanded-fit-${{ matrix.run }}-${{ matrix.group }}
+          path: results/model
+          retention-days: 30
+
+  score:
+    needs: fit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        phase: [stack,cal_1,cal_2,cal_3,cal_4,cal_5,cal_6,cal_7,cal_8,test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: expanded-world-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: expanded-fit-${{ matrix.run }}-*
+          path: results/models
+      - run: python -u -m ss7lab.expanded_multiseed score --root results/worlds --models results/models --run ${{ matrix.run }} --phase ${{ matrix.phase }} --output results/score
+      - uses: actions/upload-artifact@v4
+        with:
+          name: expanded-score-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/score
+          retention-days: 7
+
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: expanded-score-${{ matrix.run }}-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: expanded-fit-${{ matrix.run }}-*
+          path: results/models
+      - run: python -u -m ss7lab.expanded_multiseed evaluate --root results/scores --models results/models --run ${{ matrix.run }} --output results/run
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: multiseed-run-${{ matrix.run }}
+          path: results/run/
+          retention-days: 90
+
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install matplotlib==3.10.8 openpyxl==3.1.5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: multiseed-run-*
+          path: results/runs
+      - run: python -u -m ss7lab.expanded_multiseed_plots --root results/runs --out results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ss7-multiseed34-results
+          path: results/summary/
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: ss7-multiseed34-figures
+          path: results/summary/plots/
+          retention-days: 90
