@@ -1,0 +1,152 @@
+name: SS7 v0.35 learning curves on nested training sizes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ss7lab/learning_curve_experiment.py'
+      - 'ss7lab/learning_curve_plots.py'
+      - '.github/workflows/learning-curves.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ss7-learning-curves-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  fit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        size: [2,4,6]
+        group: [classic,hgb]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m compileall -q ss7lab
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46166958063
+          github-token: ${{ github.token }}
+          pattern: expanded-world-${{ matrix.run }}-train_*
+          path: results/worlds
+          merge-multiple: true
+      - run: python -u -m ss7lab.learning_curve_experiment fit --root results/worlds --run ${{ matrix.run }} --size ${{ matrix.size }} --group ${{ matrix.group }} --output results/model
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lc-fit-${{ matrix.run }}-${{ matrix.size }}-${{ matrix.group }}
+          path: results/model
+          retention-days: 7
+
+  score:
+    needs: fit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        size: [2,4,6]
+        chunk: [0,1,2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46166958063
+          github-token: ${{ github.token }}
+          pattern: expanded-world-${{ matrix.run }}-cal_*
+          path: results/worlds
+          merge-multiple: true
+      - if: matrix.chunk == 2
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 46166958063
+          github-token: ${{ github.token }}
+          name: expanded-world-${{ matrix.run }}-test
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lc-fit-${{ matrix.run }}-${{ matrix.size }}-*
+          path: results/models
+      - run: python -u -m ss7lab.learning_curve_experiment score --root results/worlds --models results/models --run ${{ matrix.run }} --size ${{ matrix.size }} --chunk ${{ matrix.chunk }} --output results/score
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lc-score-${{ matrix.run }}-${{ matrix.size }}-${{ matrix.chunk }}
+          path: results/score
+          retention-days: 7
+
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5,6,7,8,9,10]
+        size: [2,4,6]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lc-score-${{ matrix.run }}-${{ matrix.size }}-*
+          path: results/scores
+      - run: python -u -m ss7lab.learning_curve_experiment evaluate --root results/scores --run ${{ matrix.run }} --size ${{ matrix.size }} --output results/eval
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lc-eval-${{ matrix.run }}-${{ matrix.size }}
+          path: results/eval
+          retention-days: 90
+
+  plot:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install matplotlib==3.10.8 openpyxl==3.1.5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lc-eval-*
+          path: results/eval
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46166958063
+          github-token: ${{ github.token }}
+          name: ss7-multiseed34-results
+          path: results/endpoint
+      - run: python -u -m ss7lab.learning_curve_plots --root results/eval --endpoint results/endpoint --out results/curves
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ss7-learning-curves35
+          path: results/curves
+          retention-days: 90
