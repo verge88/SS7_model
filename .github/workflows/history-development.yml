@@ -1,0 +1,228 @@
+name: SS7 v0.9 temporal flow history KIE ablation
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/history-development.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 39001, profile: moderate}
+          - {seed: 39002, profile: busy}
+          - {seed: 39003, profile: peak}
+          - {seed: 39004, profile: busy}
+          - {seed: 39005, profile: moderate}
+          - {seed: 39006, profile: busy}
+          - {seed: 39007, profile: peak}
+          - {seed: 39008, profile: busy}
+          - {seed: 39101, profile: moderate}
+          - {seed: 39102, profile: busy}
+          - {seed: 39103, profile: peak}
+          - {seed: 39104, profile: busy}
+          - {seed: 39201, profile: moderate}
+          - {seed: 39202, profile: busy}
+          - {seed: 39203, profile: peak}
+          - {seed: 39204, profile: busy}
+          - {seed: 39205, profile: moderate}
+          - {seed: 39206, profile: busy}
+          - {seed: 39207, profile: peak}
+          - {seed: 39208, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --flow-history --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+          retention-days: 7
+  transport-control:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 39201, profile: moderate}
+          - {seed: 39203, profile: peak}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --hours 24 --output results/plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plain-${{ matrix.seed }}
+          path: results/plain/transport.json
+  train:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [base,history,local_history]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: world-390*
+          path: results/worlds
+      - run: python -u -m ss7lab.history_development train --root results/worlds --arm ${{ matrix.arm }} --output results/trained
+      - uses: actions/upload-artifact@v4
+        with:
+          name: history-${{ matrix.arm }}
+          path: results/trained
+  score:
+    needs: train
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [39101,39102,39103,39104,39201,39202,39203,39204,39205,39206,39207,39208]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/worlds/world-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior6
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46071614812
+          github-token: ${{ github.token }}
+          name: seq-local
+          path: results/seq/local
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46071614812
+          github-token: ${{ github.token }}
+          name: seq-hierarchy
+          path: results/seq/hierarchy
+      - uses: actions/download-artifact@v4
+        with:
+          name: history-base
+          path: results/history/base
+      - uses: actions/download-artifact@v4
+        with:
+          name: history-history
+          path: results/history/history
+      - uses: actions/download-artifact@v4
+        with:
+          name: history-local_history
+          path: results/history/local_history
+      - run: python -u -m ss7lab.history_development score --root results/worlds --seed ${{ matrix.seed }} --frozen results/frozen --models results/models --prior6 results/prior6 --seqmodels results/seq --historymodels results/history --output results/score-${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: score-${{ matrix.seed }}
+          path: results/score-${{ matrix.seed }}
+  evaluate:
+    needs: [score,transport-control]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: score-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: plain-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior6
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46071614812
+          github-token: ${{ github.token }}
+          name: sequential-summary
+          path: results/prior8
+      - run: python -u -m ss7lab.history_development evaluate --root results/scores --prior6 results/prior6 --prior8 results/prior8 --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: history-summary
+          path: results/summary

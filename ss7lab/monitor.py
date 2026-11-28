@@ -3,6 +3,7 @@ import struct,hmac,hashlib,math
 from collections import Counter
 import numpy as np
 from .network import OPS,DT
+from .flow_history import HISTORY_FIELDS,history_features
 
 CONTEXT_FIELDS=("pairs","sources","destinations","top_share","entropy","external_share")
 
@@ -10,6 +11,8 @@ def schema(topo,n):
     base=tuple((d,p,o) for d in ("in","out") for p in sorted(topo.adj[n]) for o in OPS)+tuple((d,o) for d in ("origin","term","relay","begin","complete","timeout") for o in OPS)+(("drop",),)
     if getattr(topo,"context_enabled",False):
         base+=tuple(("context",d,op,f) for d in ("in","out") for op in OPS for f in CONTEXT_FIELDS)
+    if getattr(topo,"flow_history_enabled",False):
+        base+=tuple(("history",d,op,f) for d in ("in","out") for op in OPS for f in HISTORY_FIELDS)
     return base
 
 def measured(c,rng,miss=.006,extra=.003):
@@ -144,11 +147,13 @@ def observe(h,epoch,include_tap=True):
         row={"nid":n,"role":topo.nodes[n].role}
         row.update({"local_"+k:v for k,v in features(h.local[n]).items()})
         if getattr(topo,"context_enabled",False):row.update({"local_"+k:v for k,v in context_features(h.local[n]).items()})
+        if getattr(topo,"flow_history_enabled",False):row.update({"local_"+k:v for k,v in history_features(h.local[n]).items()})
         stamp,c=h.last.get(n,(-1,Counter()))
         row["kie_age"]=epoch-stamp if stamp>=0 else np.nan
         row["kie_received"]=int(n in h.fresh);row["kie_rtt"]=h.rtt.get(n,np.nan)
         row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in features(c).items()})
         if getattr(topo,"context_enabled",False):row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in context_features(c).items()})
+        if getattr(topo,"flow_history_enabled",False):row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in history_features(c).items()})
         for op in OPS:
             diffs=[];taps=[];ta=tb=tgap=0
             for p in topo.adj[n]:

@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 from .network import Topology,Engine,OPS,DT
 from .monitor import Hierarchy,observe,measured,summarize_flows
+from .flow_history import FlowHistory
 
 CLASSES=("sms_interception","location_tracking","signalling_dos","irsf","compromise")
 @dataclass(frozen=True)
@@ -48,12 +49,15 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy"):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False):
     assert profile in ("legacy","moderate","busy","peak")
     context=profile!="legacy"
     scale={"legacy":1,"moderate":4,"busy":8,"peak":12}[profile]
     topo=Topology(seed);e=Engine(topo,seed+100000);h=Hierarchy(e,seed)
     topo.context_enabled=context;e.flow_observation=context
+    assert not flow_history or context
+    topo.flow_history_enabled=flow_history
+    histories={n:FlowHistory() for n in topo.monitored} if flow_history else {}
     if context:e.holding_rng=np.random.default_rng(seed+500000)
     rng=np.random.default_rng(seed+200000);traffic=np.random.default_rng(seed+300000)
     reports=np.random.default_rng(seed+400000)
@@ -143,7 +147,9 @@ def simulate(seed,hours=24,attack=True,profile="legacy"):
                         frac=.72 if ep.mode=="partial" else float(reports.uniform(.65,.97))
                         c=Counter({k:int(round(v*frac)) for k,v in c.items()})
                         flow=Counter({k:int(round(v*frac)) for k,v in flow.items()})
-                    c.update(summarize_flows(topo,flow));claimed[n]=c
+                    c.update(summarize_flows(topo,flow))
+                    if flow_history:c.update(histories[n].push(epoch,flow))
+                    claimed[n]=c
                 else:claimed[n]=claimed_report(c,labels.get(n),reports)
             h.poll(epoch,claimed)
         e.run((w+1)*DT)
@@ -160,7 +166,7 @@ def simulate(seed,hours=24,attack=True,profile="legacy"):
     assert not df.duplicated(["nid","t"]).any()
     for x in eps:
         if x.kind in CLASSES:assert (df.episode==x.id).sum()==x.stop-x.start
-    metrics={"seed":seed,"hours":hours,"profile":profile,"traffic_scale":scale,"polls":h.issued,"received":h.received,
+    metrics={"seed":seed,"hours":hours,"profile":profile,"flow_history":flow_history,"traffic_scale":scale,"polls":h.issued,"received":h.received,
              "management_bytes":h.management_bytes,"scenario_windows":dict(attempts),"supported_windows":dict(supported),"drops":dict(e.drops),"sent_hops":dict(e.sent),
              "kie_wire_bytes":sum(v for (k,c),v in e.bits.items() if c=="kie")/8,
              "max_kie_util":max((e.bits[k,"kie"]/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0),
@@ -169,8 +175,8 @@ def simulate(seed,hours=24,attack=True,profile="legacy"):
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--seed",type=int,required=True);p.add_argument("--hours",type=int,default=24)
-    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");a=p.parse_args()
-    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile);a.output.mkdir(parents=True,exist_ok=True)
+    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");a=p.parse_args()
+    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history);a.output.mkdir(parents=True,exist_ok=True)
     d.to_pickle(a.output/"observed.pkl");(a.output/"truth.json").write_text(json.dumps([asdict(x) for x in e]))
     (a.output/"transport.json").write_text(json.dumps(m,indent=2));print(m,flush=True)
 if __name__=="__main__":main()
