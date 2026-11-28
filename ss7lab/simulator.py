@@ -50,7 +50,7 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False):
     assert not without_truthful or replay
     assert not exposure or replay
     assert not episode_exposure or replay
@@ -97,6 +97,11 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
             e.at(when,e.transaction,a,b,op,n,choice,audit)
     def workload(w):
         incidents=active[w];by={x.node:x for x in incidents}
+        # Optional v0.27 surrogate: compromise causes node-local processing
+        # capacity loss independent of report honesty. Attack counts, targets,
+        # severities, routes and report-masking modes are otherwise unchanged.
+        e.processor_stress={x.node:x.severity for x in incidents
+                            if node_processing and x.kind=="compromise" and x.id not in suppressed}
         failed=set()
         for x in incidents:
             if x.kind=="link_failure":
@@ -193,7 +198,7 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
     assert not df.duplicated(["nid","t"]).any()
     for x in eps:
         if x.kind in CLASSES and x.id not in suppressed:assert (df.episode==x.id).sum()==x.stop-x.start
-    metrics={"seed":seed,"hours":hours,"profile":profile,"flow_history":flow_history,"traffic_scale":scale,"stage_enabled":stage,"polls":h.issued,"received":h.received,
+    metrics={"seed":seed,"hours":hours,"profile":profile,"flow_history":flow_history,"traffic_scale":scale,"stage_enabled":stage,"node_processing":node_processing,"polls":h.issued,"received":h.received,
              "management_bytes":h.management_bytes,"scenario_windows":dict(attempts),"supported_windows":dict(supported),"drops":dict(e.drops),"sent_hops":dict(e.sent),
              "kie_wire_bytes":sum(v for (k,c),v in e.bits.items() if c=="kie")/8,
              "max_kie_util":max((e.bits[k,"kie"]/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0),
@@ -210,8 +215,8 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--seed",type=int,required=True);p.add_argument("--hours",type=int,default=24)
-    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");p.add_argument("--replay",action="store_true");p.add_argument("--without-truthful",action="store_true");p.add_argument("--edge-context",action="store_true");p.add_argument("--stage",action="store_true");p.add_argument("--exposure",action="store_true");p.add_argument("--episode-exposure",action="store_true");p.add_argument("--link-observation",action="store_true");a=p.parse_args()
-    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history,a.replay,a.without_truthful,a.edge_context,a.stage,a.exposure,a.episode_exposure,a.link_observation);a.output.mkdir(parents=True,exist_ok=True)
+    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");p.add_argument("--replay",action="store_true");p.add_argument("--without-truthful",action="store_true");p.add_argument("--edge-context",action="store_true");p.add_argument("--stage",action="store_true");p.add_argument("--exposure",action="store_true");p.add_argument("--episode-exposure",action="store_true");p.add_argument("--link-observation",action="store_true");p.add_argument("--node-processing",action="store_true");a=p.parse_args()
+    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history,a.replay,a.without_truthful,a.edge_context,a.stage,a.exposure,a.episode_exposure,a.link_observation,a.node_processing);a.output.mkdir(parents=True,exist_ok=True)
     if a.exposure:
         pd.DataFrame(m.pop("exposure_rows"),columns=["nid","t","exposed_messages"]).to_pickle(a.output/"exposure.pkl")
     if a.episode_exposure:

@@ -68,6 +68,9 @@ class Engine:
         self.flow_observation=False;self.flow=defaultdict(Counter)
         self.holding_rng=None
         self.stage_observation=False;self.stage_stats=defaultdict(Counter)
+        # Optional defensive surrogate for node-local processing degradation.
+        # Disabled by default so historical experiments remain reproducible.
+        self.processor_stress={};self.processor_free=defaultdict(float)
         # Audit only: never included in the observed KIE or model inputs.
         self.audit=defaultdict(Counter)
         self.exposure_enabled=False;self.exposure=Counter()
@@ -91,7 +94,17 @@ class Engine:
         u,v=path[i:i+2];k=(u,v);cap,prop=self.topo.links[k]
         # Batch serialization; one outcome per batch, explicitly an approximation.
         service=size*count*8/cap
-        start=max(self.now,self.free[k])
+        # A compromised node may consume additional local processing time before
+        # forwarding data. This is a generic capacity-derating surrogate, not an
+        # implementation of any exploit or protocol manipulation. The backlog is
+        # node-local and affects ordinary data sharing that processor; KIE stays
+        # on its separately provisioned management path.
+        ready=max(self.now,self.processor_free[u]) if kind=="data" else self.now
+        stress=float(self.processor_stress.get(u,0.)) if kind=="data" else 0.
+        if stress>0:
+            ready += count*(.0007+.0035*min(stress,1.5))
+            self.processor_free[u]=ready
+        start=max(ready,self.free[k])
         if k in self.failed or start-self.now+service>1.5:
             self.drops[kind]+=count
             if kind=="data":self.count(u,("drop",),count)
