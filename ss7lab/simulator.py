@@ -49,9 +49,10 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False):
     assert not without_truthful or replay
     assert not exposure or replay
+    assert not episode_exposure or replay
     assert profile in ("legacy","moderate","busy","peak")
     context=profile!="legacy"
     scale={"legacy":1,"moderate":4,"busy":8,"peak":12}[profile]
@@ -61,6 +62,7 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
     assert not stage or context
     topo.stage_enabled=stage;e.stage_observation=stage
     e.exposure_enabled=exposure;exposure_rows=[]
+    e.episode_exposure_enabled=episode_exposure;episode_exposure_rows=[]
     assert not flow_history or context
     topo.flow_history_enabled=flow_history
     histories={n:FlowHistory() for n in topo.monitored} if flow_history else {}
@@ -179,6 +181,8 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
                 rows.append(row)
                 if exposure:
                     exposure_rows.append((n,epoch,int(e.exposure.pop((epoch,n),0))))
+            if episode_exposure:
+                episode_exposure_rows.extend((eid,n,epoch,int(v)) for (eid,n),v in e.episode_exposure.pop(epoch,{}).items() if n in topo.monitored)
             # One epoch is final after its end; no future leakage in observations.
             for n in topo.nodes:
                 e.stats.pop((epoch,n),None);e.tap.pop((epoch,n),None);e.flow.pop((epoch,n),None);e.stage_stats.pop((epoch,n),None);e.exposure.pop((epoch,n),None)
@@ -197,14 +201,17 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         metrics["adjacency"]={str(n):sorted(p for p in topo.adj[n] if p in topo.monitored) for n in topo.monitored}
         metrics["audit"]={str(x.id):dict(e.audit[x.id]) for x in eps if x.kind in CLASSES}
     if exposure:metrics["exposure_rows"]=exposure_rows
+    if episode_exposure:metrics["episode_exposure_rows"]=episode_exposure_rows
     return df,eps,metrics
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--seed",type=int,required=True);p.add_argument("--hours",type=int,default=24)
-    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");p.add_argument("--replay",action="store_true");p.add_argument("--without-truthful",action="store_true");p.add_argument("--edge-context",action="store_true");p.add_argument("--stage",action="store_true");p.add_argument("--exposure",action="store_true");a=p.parse_args()
-    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history,a.replay,a.without_truthful,a.edge_context,a.stage,a.exposure);a.output.mkdir(parents=True,exist_ok=True)
+    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");p.add_argument("--replay",action="store_true");p.add_argument("--without-truthful",action="store_true");p.add_argument("--edge-context",action="store_true");p.add_argument("--stage",action="store_true");p.add_argument("--exposure",action="store_true");p.add_argument("--episode-exposure",action="store_true");a=p.parse_args()
+    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history,a.replay,a.without_truthful,a.edge_context,a.stage,a.exposure,a.episode_exposure);a.output.mkdir(parents=True,exist_ok=True)
     if a.exposure:
         pd.DataFrame(m.pop("exposure_rows"),columns=["nid","t","exposed_messages"]).to_pickle(a.output/"exposure.pkl")
+    if a.episode_exposure:
+        pd.DataFrame(m.pop("episode_exposure_rows"),columns=["episode","nid","t","messages"]).to_pickle(a.output/"episode_exposure.pkl")
     d.to_pickle(a.output/"observed.pkl");(a.output/"truth.json").write_text(json.dumps([asdict(x) for x in e]))
     (a.output/"transport.json").write_text(json.dumps(m,indent=2));print(m,flush=True)
 if __name__=="__main__":main()

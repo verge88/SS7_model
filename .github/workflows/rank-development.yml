@@ -1,0 +1,216 @@
+name: SS7 v0.21 target localization pairwise ranking
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/rank-development.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+  train-worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 51001, profile: moderate}
+          - {seed: 51002, profile: busy}
+          - {seed: 51003, profile: peak}
+          - {seed: 51004, profile: busy}
+          - {seed: 51005, profile: moderate}
+          - {seed: 51006, profile: busy}
+          - {seed: 51007, profile: peak}
+          - {seed: 51008, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --replay --episode-exposure --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+          retention-days: 7
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 51101, profile: moderate}
+          - {seed: 51102, profile: busy}
+          - {seed: 51103, profile: peak}
+          - {seed: 51104, profile: busy}
+          - {seed: 51105, profile: moderate}
+          - {seed: 51106, profile: busy}
+          - {seed: 51107, profile: peak}
+          - {seed: 51108, profile: busy}
+          - {seed: 51201, profile: moderate}
+          - {seed: 51202, profile: busy}
+          - {seed: 51203, profile: peak}
+          - {seed: 51204, profile: busy}
+          - {seed: 51205, profile: moderate}
+          - {seed: 51206, profile: busy}
+          - {seed: 51207, profile: peak}
+          - {seed: 51208, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --replay --episode-exposure --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+  train:
+    needs: train-worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [point,rank]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: world-480*
+          path: results/worlds
+      - run: python -u -m ss7lab.rank_development train --root results/worlds --arm ${{ matrix.arm }} --output results/trained
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rank-${{ matrix.arm }}
+          path: results/trained
+  score:
+    needs: [train,worlds]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [51101,51102,51103,51104,51105,51106,51107,51108,51201,51202,51203,51204,51205,51206,51207,51208]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/worlds/world-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - uses: actions/download-artifact@v4
+        with:
+          name: rank-point
+          path: results/rank/point
+      - uses: actions/download-artifact@v4
+        with:
+          name: rank-rank
+          path: results/rank/rank
+      - run: python -u -m ss7lab.rank_development score --root results/worlds --seed ${{ matrix.seed }} --frozen results/frozen --models results/models --prior results/prior --rankmodels results/rank --output results/score-${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: score-${{ matrix.seed }}
+          path: results/score-${{ matrix.seed }}
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: score-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46125066224
+          github-token: ${{ github.token }}
+          name: graph-summary
+          path: results/prior11
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46129886420
+          github-token: ${{ github.token }}
+          name: joint-summary
+          path: results/prior14
+      - run: python -u -m ss7lab.rank_development evaluate --root results/scores --prior results/prior --prior11 results/prior11 --prior14 results/prior14 --output results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rank-summary
+          path: results/summary
