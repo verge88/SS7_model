@@ -1,0 +1,238 @@
+name: SS7 v0.32 common-TRAIN hybrid and article cascade
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ss7lab/hybrid_cascade_benchmark.py'
+      - 'tests/test_hybrid_cascade_benchmark.py'
+      - '.github/workflows/hybrid-cascade-benchmark.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ss7-hybrid-cascade-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "1"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 62101, profile: moderate}
+          - {seed: 62102, profile: busy}
+          - {seed: 62103, profile: peak}
+          - {seed: 62104, profile: busy}
+          - {seed: 62105, profile: moderate}
+          - {seed: 62106, profile: busy}
+          - {seed: 62107, profile: peak}
+          - {seed: 62108, profile: busy}
+          - {seed: 62201, profile: moderate}
+          - {seed: 62202, profile: busy}
+          - {seed: 62203, profile: peak}
+          - {seed: 62204, profile: busy}
+          - {seed: 62205, profile: moderate}
+          - {seed: 62206, profile: busy}
+          - {seed: 62207, profile: peak}
+          - {seed: 62208, profile: busy}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.simulator --seed ${{ matrix.seed }} --profile ${{ matrix.profile }} --replay --node-processing --processing-telemetry --hours 24 --output results/world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/world
+
+  fit:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [hgb_no_proc,matched,article]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46159861144
+          github-token: ${{ github.token }}
+          pattern: benchmark-sample-*
+          path: results/train
+      - run: python -u -m ss7lab.hybrid_cascade_benchmark fit --root results/train --arm ${{ matrix.arm }} --output results/model
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hybrid-fit-${{ matrix.arm }}
+          path: results/model
+
+  score:
+    needs: [worlds, fit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [62101,62102,62103,62104,62105,62106,62107,62108,62201,62202,62203,62204,62205,62206,62207,62208]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: world-${{ matrix.seed }}
+          path: results/worlds/world-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46153992610
+          github-token: ${{ github.token }}
+          pattern: irsf29-*
+          path: results/irsfmodels
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46152506844
+          github-token: ${{ github.token }}
+          name: telemetry-proc
+          path: results/proc
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46065718464
+          github-token: ${{ github.token }}
+          name: context
+          path: results/frozen
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-sms_interception
+          path: results/models/sms_interception
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-irsf
+          path: results/models/irsf
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-compromise_behavior
+          path: results/models/compromise_behavior
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-local_extended
+          path: results/models/local_extended
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46068170949
+          github-token: ${{ github.token }}
+          name: normalized-summary
+          path: results/prior
+      - run: python -u -m ss7lab.irsf_development score --root results/worlds --seed ${{ matrix.seed }} --frozen results/frozen --models results/models --prior results/prior --proc results/proc --irsfmodels results/irsfmodels --output results/score-${{ matrix.seed }}
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46159861144
+          github-token: ${{ github.token }}
+          name: benchmark-model-hgb_kie
+          path: results/base
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hybrid-fit-*
+          path: results/hybrid
+      - run: python -u -m ss7lab.hybrid_cascade_benchmark score --root results/worlds --seed ${{ matrix.seed }} --models results/hybrid --base results/base --output results/score-${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: score-${{ matrix.seed }}
+          path: results/score-${{ matrix.seed }}
+
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [hgb_kie,hgb_irsf_role,hgb_no_proc,hybrid_historical,hybrid_matched,article_rf,article_cascade,hmc_fixed]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: score-*
+          path: results/scores
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46153992610
+          github-token: ${{ github.token }}
+          name: irsf29-summary
+          path: results/prior29
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 46159861144
+          github-token: ${{ github.token }}
+          name: benchmark-eval-hgb_kie
+          path: results/base31
+      - run: python -u -m ss7lab.hybrid_cascade_benchmark evaluate --root results/scores --prior results/prior29 --base results/base31 --arm ${{ matrix.arm }} --output results/eval
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hybrid-eval-${{ matrix.arm }}
+          path: results/eval
+
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hybrid-eval-*
+          path: results/eval
+      - run: python -u -m ss7lab.hybrid_cascade_benchmark aggregate --root results/eval --output results/summary
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hybrid32-summary
+          path: results/summary
