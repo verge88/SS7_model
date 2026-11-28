@@ -1,7 +1,7 @@
 """Synthetic workload scenarios, separate ground truth and observation."""
 from dataclasses import dataclass,asdict
 from collections import Counter,defaultdict
-import argparse,json,math
+import argparse,json,math,hashlib
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -49,7 +49,8 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False):
+    assert not without_truthful or replay
     assert profile in ("legacy","moderate","busy","peak")
     context=profile!="legacy"
     scale={"legacy":1,"moderate":4,"busy":8,"peak":12}[profile]
@@ -64,6 +65,9 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False):
     windows=int(hours*3600/DT);assert windows>=240
     eps=schedule(topo,rng,windows)
     if not attack:eps=[x for x in eps if x.kind not in CLASSES]
+    # Keep schedule and ground truth for matching only; suppress injection and
+    # label in observation rows of the counterfactual branch.
+    suppressed={x.id for x in eps if without_truthful and x.kind=="compromise" and x.mode=="truthful"}
     active=defaultdict(list)
     for x in eps:
         for w in range(x.start,x.stop):active[w].append(x)
@@ -73,11 +77,15 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False):
     rate={n:float(traffic.uniform(12,40)) for n in sources}
     state={n:0. for n in sources};rows=[];attempts=Counter();supported=Counter()
     mix_rng=np.random.default_rng(seed+800000);mix={n:mix_rng.dirichlet(np.array([.48,.24,.18,.04,.06])*80) for n in sources}
-    def submit(w,a,b,op,num,route_choice=None):
+    digest=hashlib.sha256()
+    def submit(w,a,b,op,num,route_choice=None,source_rng=None,audit=None,background=False):
         # Fixed small batches. Distinct times; no attack flags in transport.
         while num>0:
             n=min(num,4*scale);num-=n
-            e.at(w*DT+float(traffic.uniform(.05,DT-.1)),e.transaction,a,b,op,n,int(traffic.integers(2)) if route_choice is None else route_choice)
+            rr=traffic if source_rng is None else source_rng
+            when=w*DT+float(rr.uniform(.05,DT-.1));choice=int(rr.integers(2)) if route_choice is None else route_choice
+            if replay and background:digest.update(repr((when,a,b,op,n,choice)).encode())
+            e.at(when,e.transaction,a,b,op,n,choice,audit)
     def workload(w):
         incidents=active[w];by={x.node:x for x in incidents}
         failed=set()
@@ -99,16 +107,17 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False):
             for op,p in zip(("voice","sms","mobility","location","other"),probs):
                 dest=[z for z in (sp+topo.external if op=="voice" else scp) if z!=a]
                 if not context:
-                    b=int(traffic.choice(dest));num=int(traffic.poisson(count*p));submit(w,a,b,op,num)
+                    b=int(traffic.choice(dest));num=int(traffic.poisson(count*p));submit(w,a,b,op,num,background=True)
                 else:
                     # Multiple lawful destinations per service and interval,
                     # with variable traffic concentration and ordinary bursts.
                     q=min(len(dest),int(mix_rng.integers(1,4)))
                     bs=mix_rng.choice(dest,q,replace=False)
                     amounts=mix_rng.multinomial(int(traffic.poisson(count*p)),mix_rng.dirichlet(np.ones(q)*1.5))
-                    for b,num in zip(bs,amounts):submit(w,a,int(b),op,int(num))
+                    for b,num in zip(bs,amounts):submit(w,a,int(b),op,int(num),background=True)
         for x in incidents:
-            if x.kind not in CLASSES:continue
+            if x.kind not in CLASSES or x.id in suppressed:continue
+            sr=np.random.default_rng(np.random.SeedSequence([seed,900,w,x.id])) if replay else traffic
             # Defensive workload surrogates: no real SS7 exploit sequences,
             # identifiers, routing addresses, or protocol attack payloads.
             candidates=[]
@@ -125,16 +134,17 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False):
             attempts[x.kind]+=1
             if not candidates:continue
             supported[x.kind]+=1
-            a,b,choice=candidates[int(traffic.integers(len(candidates)))]
-            op={"sms_interception":"sms","location_tracking":"location","irsf":"voice","signalling_dos":"other"}.get(x.kind,str(traffic.choice(("voice","sms","mobility","location","other"))))
+            a,b,choice=candidates[int(sr.integers(len(candidates)))]
+            op={"sms_interception":"sms","location_tracking":"location","irsf":"voice","signalling_dos":"other"}.get(x.kind,str(sr.choice(("voice","sms","mobility","location","other"))))
             multiplier=70 if x.kind=="signalling_dos" else 18
-            num=int(traffic.poisson(multiplier*x.severity*scale))
-            submit(w,a,b,op,num,choice)
+            num=int(sr.poisson(multiplier*x.severity*scale))
+            if replay:e.audit[x.id]["offered"]+=num
+            submit(w,a,b,op,num,choice,sr,(x.id,x.node) if replay else None)
 
     for w in range(windows+1):
         if w<windows:workload(w)
         if w>0:
-            epoch=w-1;labels={x.node:x for x in active[epoch] if x.kind in CLASSES}
+            epoch=w-1;labels={x.node:x for x in active[epoch] if x.kind in CLASSES and x.id not in suppressed}
             claimed={}
             for n in topo.monitored:
                 c=measured(e.stats[epoch,n],np.random.default_rng(np.random.SeedSequence([seed,600,epoch,n])))
@@ -165,18 +175,23 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False):
     df=pd.DataFrame(rows).sort_values(["nid","t"]).reset_index(drop=True)
     assert not df.duplicated(["nid","t"]).any()
     for x in eps:
-        if x.kind in CLASSES:assert (df.episode==x.id).sum()==x.stop-x.start
+        if x.kind in CLASSES and x.id not in suppressed:assert (df.episode==x.id).sum()==x.stop-x.start
     metrics={"seed":seed,"hours":hours,"profile":profile,"flow_history":flow_history,"traffic_scale":scale,"polls":h.issued,"received":h.received,
              "management_bytes":h.management_bytes,"scenario_windows":dict(attempts),"supported_windows":dict(supported),"drops":dict(e.drops),"sent_hops":dict(e.sent),
              "kie_wire_bytes":sum(v for (k,c),v in e.bits.items() if c=="kie")/8,
              "max_kie_util":max((e.bits[k,"kie"]/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0),
              "max_total_util":max((sum(e.bits[k,c] for c in ("kie","data"))/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0)}
+    if replay:
+        metrics["background_digest"]=digest.hexdigest()
+        metrics["suppressed"]=sorted(suppressed)
+        metrics["adjacency"]={str(n):sorted(p for p in topo.adj[n] if p in topo.monitored) for n in topo.monitored}
+        metrics["audit"]={str(x.id):dict(e.audit[x.id]) for x in eps if x.kind in CLASSES}
     return df,eps,metrics
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--seed",type=int,required=True);p.add_argument("--hours",type=int,default=24)
-    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");a=p.parse_args()
-    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history);a.output.mkdir(parents=True,exist_ok=True)
+    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");p.add_argument("--replay",action="store_true");p.add_argument("--without-truthful",action="store_true");a=p.parse_args()
+    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history,a.replay,a.without_truthful);a.output.mkdir(parents=True,exist_ok=True)
     d.to_pickle(a.output/"observed.pkl");(a.output/"truth.json").write_text(json.dumps([asdict(x) for x in e]))
     (a.output/"transport.json").write_text(json.dumps(m,indent=2));print(m,flush=True)
 if __name__=="__main__":main()

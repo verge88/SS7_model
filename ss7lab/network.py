@@ -64,6 +64,8 @@ class Engine:
         self.bits=Counter();self.drops=Counter();self.sent=Counter()
         self.flow_observation=False;self.flow=defaultdict(Counter)
         self.holding_rng=None
+        # Audit only: never included in the observed KIE or model inputs.
+        self.audit=defaultdict(Counter)
     def at(self,t,fn,*args):
         assert t>=self.now-1e-8
         heapq.heappush(self.events,(t,next(self.serial),fn,args))
@@ -73,12 +75,12 @@ class Engine:
         self.now=until
     def count(self,n,key,v):
         self.stats[int(self.now//DT),n][key]+=v
-    def send(self,a,b,op,count,size,done,kind="data",choice=0):
+    def send(self,a,b,op,count,size,done,kind="data",choice=0,audit=None):
         path=self.topo.path(a,b,self.failed,choice)
         if not path:
             self.drops[kind]+=count;done(False);return
-        self._hop(path,0,op,count,size,done,kind)
-    def _hop(self,path,i,op,count,size,done,kind):
+        self._hop(path,0,op,count,size,done,kind,audit)
+    def _hop(self,path,i,op,count,size,done,kind,audit=None):
         if i==len(path)-1:done(True);return
         u,v=path[i:i+2];k=(u,v);cap,prop=self.topo.links[k]
         # Batch serialization; one outcome per batch, explicitly an approximation.
@@ -92,8 +94,8 @@ class Engine:
         self.bits[k,kind]+=size*count*8
         self.sent[kind]+=count
         # Simplified link error + bounded retry using same FIFO capacity.
-        self.at(start+service+prop,self._arrival,path,i,op,count,size,done,kind,0)
-    def _arrival(self,path,i,op,count,size,done,kind,retry):
+        self.at(start+service+prop,self._arrival,path,i,op,count,size,done,kind,0,audit)
+    def _arrival(self,path,i,op,count,size,done,kind,retry,audit=None):
         u,v=path[i:i+2];k=(u,v);cap,prop=self.topo.links[k]
         if k in self.failed or self.rng.random()<.001:
             if retry==0 and k not in self.failed:
@@ -101,12 +103,17 @@ class Engine:
                 if start-self.now+dur<=1.5:
                     self.free[k]=start+dur;self.bits[k,kind]+=size*count*8
                     self.sent[kind]+=count
-                    self.at(start+dur+prop,self._arrival,path,i,op,count,size,done,kind,1);return
+                    self.at(start+dur+prop,self._arrival,path,i,op,count,size,done,kind,1,audit);return
             self.drops[kind]+=count
             if kind=="data":self.count(u,("drop",),count)
             done(False);return
         if kind=="data":
             epoch=int(self.now//DT)
+            if audit is not None:
+                eid,target=audit
+                if u==target or v==target:
+                    self.audit[eid]["target_hop_messages"]+=count
+                    self.audit[eid]["epoch:"+str(epoch)]+=count
             # Acknowledged transfer accounting: both ends count same successful hop.
             self.count(u,("out",v,op),count);self.count(v,("in",u,op),count)
             self.tap[epoch,u][("out",v,op)]+=count
@@ -119,8 +126,9 @@ class Engine:
             if i==0:self.count(u,("origin",op),count)
             if i==len(path)-2:self.count(v,("term",op),count)
             if i>0:self.count(u,("relay",op),count)
-        self._hop(path,i+1,op,count,size,done,kind)
-    def transaction(self,a,b,op,n,choice=0):
+        self._hop(path,i+1,op,count,size,done,kind,audit)
+    def transaction(self,a,b,op,n,choice=0,audit=None):
+        if audit is not None:self.audit[audit[0]]["started"]+=n
         # International class follows endpoint domain, not scenario labels.
         if op in ("voice","intl_voice") and (a in self.topo.external or b in self.topo.external):op="intl_voice"
         # Symbolic ISUP setup/answer/release or TCAP request/result.
@@ -128,7 +136,9 @@ class Engine:
         stages=[(a,b,90),(b,a,60),(b,a,55),(a,b,60),(b,a,45)] if op in ("voice","intl_voice") else [(a,b,105),(b,a,120)]
         def step(i):
             if i==len(stages):
-                self.count(a,("complete",op),n);return
+                self.count(a,("complete",op),n)
+                if audit is not None:self.audit[audit[0]]["completed"]+=n
+                return
             u,v,size=stages[i]
             def next_stage(ok):
                 if ok:
@@ -136,6 +146,8 @@ class Engine:
                     if self.holding_rng is not None and op in ("voice","intl_voice") and i==2:
                         lag=float(np.clip(self.holding_rng.lognormal(np.log(70.),.8),5.,600.))
                     self.at(self.now+lag,step,i+1)
-                else:self.count(a,("timeout",op),n)
-            self.send(u,v,op,n,size,next_stage,choice=choice)
+                else:
+                    self.count(a,("timeout",op),n)
+                    if audit is not None:self.audit[audit[0]]["failed"]+=n
+            self.send(u,v,op,n,size,next_stage,choice=choice,audit=audit)
         self.count(a,("begin",op),n);step(0)
