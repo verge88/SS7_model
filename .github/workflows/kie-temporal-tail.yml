@@ -1,0 +1,206 @@
+name: SS7 v0.43 causal temporal tail KIE pilot
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ss7lab/kie_temporal_tail.py'
+      - 'ss7lab/kie_temporal_tail_plots.py'
+      - 'tests/test_kie_temporal_tail.py'
+      - '.github/workflows/kie-temporal-tail.yml'
+      - 'docs/kie43-reference-artifacts.json'
+      - 'scripts/download_kie43_reference.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ss7-kie43-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+  PYTHONUNBUFFERED: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+      - name: Recover fixed calibration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/download_kie43_reference.sh robust-config results/config
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kie43-config
+          path: results/config/
+          retention-days: 90
+  reference:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - name: Retrieve archived development scores
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REP: ${{ matrix.run }}
+        run: |
+          for i in 1 2 3 4; do
+            name="kie42-score-$REP-cal_$i"
+            bash scripts/download_kie43_reference.sh "$name" "results/reference/$name"
+          done
+      - run: python -u -m ss7lab.kie_temporal_tail reference --root results/reference --run ${{ matrix.run }} --output results/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kie43-reference-${{ matrix.run }}
+          path: results/dist/
+          retention-days: 90
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5]
+        phase: [cal_1,cal_2,cal_3,cal_4,test_nominal,test_zero,test_weak_background]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: kie43-config
+          path: results/config
+      - run: python -u -m ss7lab.kie_temporal_tail world --run ${{ matrix.run }} --phase ${{ matrix.phase }} --config results/config/calibration.json --output results/worlds
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kie43-world-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/worlds/
+          retention-days: 7
+  score:
+    needs: [worlds, reference]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5]
+        phase: [cal_1,cal_2,cal_3,cal_4,test_nominal,test_zero,test_weak_background]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: kie43-world-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          name: kie43-reference-${{ matrix.run }}
+          path: results/dist
+      - name: Retrieve frozen model weights
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REP: ${{ matrix.run }}
+        run: |
+          bash scripts/download_kie43_reference.sh "robust-fit-$REP-full" results/reference/full
+          bash scripts/download_kie43_reference.sh "robust-fit-$REP-evidence" results/reference/evidence
+          bash scripts/download_kie43_reference.sh "adaptive-fit-$REP" results/reference/adaptive
+      - run: python -u -m ss7lab.kie_temporal_tail score --root results/worlds --reference results/reference --dist results/dist --run ${{ matrix.run }} --phase ${{ matrix.phase }} --output results/score
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kie43-score-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/score/
+          retention-days: 7
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5]
+        model:
+          - {id: 0, name: "Corroborated Recalibrated"}
+          - {id: 1, name: "Role Tail"}
+          - {id: 2, name: "Temporal Tail"}
+          - {id: 3, name: "Multi-scale Fusion"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kie43-score-${{ matrix.run }}-*
+          path: results/scores
+      - name: Joint calibration and paired evaluation
+        env:
+          REP: ${{ matrix.run }}
+          MODEL: ${{ matrix.model.name }}
+        run: python -u -m ss7lab.kie_temporal_tail evaluate --root results/scores --run "$REP" --name "$MODEL" --output results/eval
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kie43-eval-${{ matrix.run }}-${{ matrix.model.id }}
+          path: results/eval/
+          retention-days: 90
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install matplotlib==3.10.8 openpyxl==3.1.5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kie43-eval-*
+          path: results/eval
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kie43-score-*-test_*
+          path: results/scores
+      - run: python -u -m ss7lab.kie_temporal_tail_plots --root results/eval --scores results/scores --out results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ss7-kie-temporal-tail43
+          path: results/summary/
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: ss7-kie-temporal-tail43-figures
+          path: results/summary/plots/
+          retention-days: 90
