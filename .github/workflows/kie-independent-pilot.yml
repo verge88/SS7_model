@@ -1,0 +1,216 @@
+name: SS7 v0.42 independent observation KIE pilot
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ss7lab/kie_independent_pilot.py'
+      - 'ss7lab/kie_independent_pilot_plots.py'
+      - 'tests/test_kie_independent_pilot.py'
+      - '.github/workflows/kie-independent-pilot.yml'
+      - 'docs/kie41-reference-artifacts.json'
+      - 'scripts/download_kie41_reference.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ss7-kie42-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+  PYTHONUNBUFFERED: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m compileall -q ss7lab tests
+      - run: python -m unittest discover -s tests -v
+      - name: Recover fixed calibration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/download_kie41_reference.sh robust-config results/config
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kie42-config
+          path: results/config/
+          retention-days: 90
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5]
+        phase: [train_1,train_2,train_3,train_4,cal_1,cal_2,cal_3,cal_4,test_nominal,test_zero,test_weak_background]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: kie42-config
+          path: results/config
+      - run: python -u -m ss7lab.kie_independent_pilot world --run ${{ matrix.run }} --phase ${{ matrix.phase }} --config results/config/calibration.json --output results/worlds
+      - if: startsWith(matrix.phase, 'train_')
+        run: python -u -m ss7lab.kie_independent_pilot prepare --root results/worlds --run ${{ matrix.run }} --phase ${{ matrix.phase }} --output results/train
+      - if: startsWith(matrix.phase, 'train_')
+        uses: actions/upload-artifact@v4
+        with:
+          name: kie42-train-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/train/
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kie42-world-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/worlds/
+          retention-days: 7
+  fit:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5]
+        group: [base,edge,independent]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kie42-train-${{ matrix.run }}-*
+          path: results/train
+      - run: python -u -m ss7lab.kie_independent_pilot fit --root results/train --run ${{ matrix.run }} --group ${{ matrix.group }} --output results/model
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kie42-fit-${{ matrix.run }}-${{ matrix.group }}
+          path: results/model/
+          retention-days: 30
+  score:
+    needs: fit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5]
+        phase: [cal_1,cal_2,cal_3,cal_4,test_nominal,test_zero,test_weak_background]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: kie42-world-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/worlds
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kie42-fit-${{ matrix.run }}-*
+          path: results/models
+      - name: Recover frozen reference weights and policies
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REP: ${{ matrix.run }}
+        run: |
+          bash scripts/download_kie41_reference.sh "robust-fit-$REP-full" results/reference/full
+          bash scripts/download_kie41_reference.sh "robust-fit-$REP-evidence" results/reference/evidence
+          bash scripts/download_kie41_reference.sh "adaptive-fit-$REP" results/reference/adaptive
+          bash scripts/download_kie41_reference.sh "adaptive-eval-$REP-1" results/reference
+      - name: Evaluate scores on matching observations
+        env:
+          REP: ${{ matrix.run }}
+          PHASE: ${{ matrix.phase }}
+        run: |
+          python -u -m ss7lab.kie_independent_pilot score --root results/worlds --models results/models --reference results/reference --run "$REP" --phase "$PHASE" --output results/score
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kie42-score-${{ matrix.run }}-${{ matrix.phase }}
+          path: results/score/
+          retention-days: 7
+  evaluate:
+    needs: score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1,2,3,4,5]
+        model:
+          - {id: 0, name: "Matched KIE"}
+          - {id: 1, name: "Adjacent KIE"}
+          - {id: 2, name: "Independent Observation"}
+          - {id: 3, name: "Corroborated Recalibrated"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kie42-score-${{ matrix.run }}-*
+          path: results/scores
+      - name: Calibrate and evaluate
+        env:
+          REP: ${{ matrix.run }}
+          MODEL: ${{ matrix.model.name }}
+        run: python -u -m ss7lab.kie_independent_pilot evaluate --root results/scores --run "$REP" --name "$MODEL" --output results/eval
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kie42-eval-${{ matrix.run }}-${{ matrix.model.id }}
+          path: results/eval/
+          retention-days: 90
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install matplotlib==3.10.8 openpyxl==3.1.5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kie42-eval-*
+          path: results/eval
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kie42-score-*-test_*
+          path: results/scores
+      - run: python -u -m ss7lab.kie_independent_pilot_plots --root results/eval --scores results/scores --out results/summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ss7-kie-independent42
+          path: results/summary/
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: ss7-kie-independent42-figures
+          path: results/summary/plots/
+          retention-days: 90
