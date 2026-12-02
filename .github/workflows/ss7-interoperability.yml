@@ -1,0 +1,71 @@
+name: KIE SCCP interoperability pilot
+on:
+  workflow_dispatch:
+  push:
+    branches: [study/kie-sigtran-interoperability]
+    paths:
+      - interoperability/**
+      - .github/workflows/ss7-interoperability.yml
+permissions:
+  contents: read
+jobs:
+  local-sigtran:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install distribution protocol stack
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends osmo-stp libosmo-sigtran-dev libosmocore-dev pkg-config tcpdump tshark
+          mkdir -p results/interoperability
+          dpkg-query -W osmo-stp libosmo-sigtran-dev libosmocore-dev tcpdump tshark > results/interoperability/versions.txt
+          sudo modprobe sctp || true
+          python3 -c 'import socket; socket.socket(socket.AF_INET,socket.SOCK_STREAM,132).close()'
+      - name: Build SCCP user adapter
+        run: |
+          cc -Wall -O2 interoperability/sccp_agent.c -o interoperability/sccp_agent $(pkg-config --cflags --libs libosmo-sigtran libosmocore) -ltalloc
+      - name: Run isolated real-stack experiment
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=results/interoperability
+          # A new network namespace contains only loopback, with no external routes.
+          sudo unshare -n bash -c '
+            set -euo pipefail
+            ip link set lo up
+            ip addr show > results/interoperability/network.txt
+            ip route show >> results/interoperability/network.txt
+            osmo-stp -c interoperability/osmo-stp.cfg > results/interoperability/stp.log 2>&1 &
+            stp=$!
+            tcpdump -i lo -U -s 0 -w results/interoperability/traffic.pcap "sctp port 2905" > results/interoperability/capture.log 2>&1 &
+            cap=$!
+            cleanup() { kill -INT "$cap" 2>/dev/null || true; wait "$cap" || true; kill "$stp" 2>/dev/null || true; wait "$stp" || true; }
+            trap cleanup EXIT
+            sleep 2
+            kill -0 "$stp"
+            timeout 90 python3 -u interoperability/lab.py
+          ' || { sudo chown -R "$(id -u):$(id -g)" "$out"; cat "$out/stp.log" || true; exit 1; }
+          sudo chown -R "$(id -u):$(id -g)" "$out"
+      - name: Decode and verify captured wire traffic
+        if: always()
+        run: |
+          out=results/interoperability
+          if [ -s "$out/traffic.pcap" ]; then
+            tshark -r "$out/traffic.pcap" -Y sccp -T fields -e frame.number -e sccp.message_type > "$out/sccp_frames.tsv"
+            tshark -r "$out/traffic.pcap" -Y sccp -V > "$out/sccp_decoded.txt"
+            test -s "$out/sccp_frames.tsv"
+            wc -l "$out/sccp_frames.tsv"
+          else
+            echo "No wire capture" >&2
+            exit 1
+          fi
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kie-sccp-interoperability
+          path: results/interoperability/
+          retention-days: 90
