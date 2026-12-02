@@ -1,0 +1,155 @@
+name: KIE TCAP MAP coexistence study
+on:
+  workflow_dispatch:
+  push:
+    branches: [study/kie-sigtran-map]
+    paths:
+      - interoperability/**
+      - .github/workflows/ss7-interoperability-map.yml
+permissions:
+  contents: read
+jobs:
+  load:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        replicate: [1,2,3,4,5,6,7,8,9,10]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install same distribution protocol stack
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends osmo-stp libosmo-sigtran-dev libosmocore-dev pkg-config tcpdump tshark
+          mkdir -p results/interoperability
+          dpkg-query -W osmo-stp libosmo-sigtran-dev libosmocore-dev tcpdump tshark > results/interoperability/versions.txt
+          uname -a >> results/interoperability/versions.txt
+          lscpu > results/interoperability/cpu.txt
+          sudo modprobe sctp || true
+          python3 -c 'import socket; socket.socket(socket.AF_INET,socket.SOCK_STREAM,132).close()'
+      - name: Install pinned ASN.1 decoder and verify fixtures
+        run: |
+          python3 -m pip install --target .pycrate pycrate==0.7.11
+          PYTHONPATH="$PWD/.pycrate" python3 interoperability/map_fixture.py | tee results/interoperability/map_preflight.txt
+          PYTHONPATH="$PWD/.pycrate" python3 -c 'from importlib.metadata import version; print("pycrate",version("pycrate"))' >> results/interoperability/versions.txt
+      - name: Build validated SCCP adapter
+        run: |
+          cc -Wall -O2 interoperability/sccp_agent.c -o interoperability/sccp_agent $(pkg-config --cflags --libs libosmo-sigtran libosmocore) -ltalloc
+      - name: Paired MAP and KIE experiment in isolated namespace
+        env:
+          REPLICATE: ${{ matrix.replicate }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=results/interoperability
+          sudo unshare -n bash -c '
+            set -euo pipefail
+            ip link set lo up
+            ip addr show > results/interoperability/network.txt
+            ip route show >> results/interoperability/network.txt
+            osmo-stp -c interoperability/osmo-stp.cfg > results/interoperability/stp.log 2>&1 &
+            stp=$!
+            tcpdump -i lo -B 8192 -U -s 0 -w results/interoperability/traffic.pcap "sctp port 2905" > results/interoperability/capture.log 2>&1 &
+            cap=$!
+            cleanup() { kill -INT "$cap" 2>/dev/null || true; wait "$cap" || true; kill "$stp" 2>/dev/null || true; wait "$stp" || true; }
+            trap cleanup EXIT
+            sleep 2
+            kill -0 "$stp"
+            STP_PID="$stp" PYTHONPATH="$PWD/.pycrate" timeout 240 python3 -u interoperability/map_lab.py --replicate "$1"
+          ' bash "$REPLICATE" || { sudo chown -R "$(id -u):$(id -g)" "$out"; cat "$out/stp.log" | tail -50; exit 1; }
+          sudo chown -R "$(id -u):$(id -g)" "$out"
+      - name: Decode captured wire traffic
+        if: always()
+        run: |
+          set -e
+          out=results/interoperability
+          test -s "$out/traffic.pcap"
+          tshark -r "$out/traffic.pcap" -Y sccp -T fields -e frame.number -e frame.time_epoch -e frame.len -e sccp.message_type > "$out/sccp_frames.tsv"
+          test -s "$out/sccp_frames.tsv"
+          wc -l "$out/sccp_frames.tsv"
+          cut -f4 "$out/sccp_frames.tsv" | sort | uniq -c > "$out/sccp_type_counts.txt"
+          cat "$out/sccp_type_counts.txt"
+          cat "$out/capture.log"
+          tshark -r "$out/traffic.pcap" -o tcap.ssn:201 -Y tcap -T fields -e frame.number -e frame.time_epoch -e _ws.col.Protocol -e _ws.col.Info > "$out/tcap_frames.tsv"
+          test -s "$out/tcap_frames.tsv"
+          tshark -r "$out/traffic.pcap" -o tcap.ssn:201 -Y gsm_map -T fields -e frame.number -e _ws.col.Info > "$out/map_frames.tsv"
+          test -s "$out/map_frames.tsv"
+          wc -l "$out/tcap_frames.tsv" "$out/map_frames.tsv"
+      - name: Preserve wire evidence and raw observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kie-map-${{ matrix.replicate }}
+          path: results/interoperability/
+          retention-days: 90
+  aggregate:
+    needs: load
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kie-map-*
+          path: collected
+      - name: Summarize paired results
+        run: |
+          mkdir -p summary
+          python3 - <<'PY'
+          import csv,json,random,statistics as st
+          from pathlib import Path
+          runs=[json.loads(p.read_text()) for p in Path("collected").glob("*/map_metrics.json")]
+          valid=[r for r in runs if len(r["phases"])==6 and not r["errors"]]
+          pairs=[]
+          for r in valid:
+              for rate in (20,50,100):
+                  a=next(p for p in r["phases"] if p["rate"]==rate and p["mode"]=="baseline")
+                  b=next(p for p in r["phases"] if p["rate"]==rate and p["mode"]=="coexistence")
+                  row={"replicate":r["replicate"],"rate":rate}
+                  for mode,p in (("baseline",a),("coexistence",b)):
+                      for k,v in p["map"].items(): row[mode+"_map_"+k]=v
+                      for k,v in p["cpu_seconds_including_drain"].items(): row[mode+"_cpu_"+k]=v
+                      for k,v in p["rss_kib_end"].items(): row[mode+"_rss_"+k]=v
+                  for k,v in b["kie"].items(): row["kie_"+k]=v
+                  for k in ("median_ms","p95_ms","p99_ms","delivery"):
+                      av,bv=a["map"][k],b["map"][k]
+                      row["delta_"+k]=None if av is None or bv is None else bv-av
+                  pairs.append(row)
+          if pairs:
+              with open("summary/paired.csv","w") as f:
+                  w=csv.DictWriter(f,fieldnames=list(pairs[0]))
+                  w.writeheader();w.writerows(pairs)
+          rng=random.Random(1234)
+          out={"valid_replicates":len(valid),"available_replicates":len(runs),"levels":{}}
+          for rate in (20,50,100):
+              rr=[p for p in pairs if p["rate"]==rate]
+              if not rr: continue
+              level={}
+              for prefix in ("baseline_map","coexistence_map","kie"):
+                  n=sum(p[prefix+"_attempted"] for p in rr);k=sum(p[prefix+"_on_time"] for p in rr)
+                  level[prefix]={"attempted":n,"on_time":k,"delivery":k/n}
+                  for key in ("median_ms","p95_ms","p99_ms","send_lag_p95_ms","offered_per_second"):
+                      vals=[p[prefix+"_"+key] for p in rr if p[prefix+"_"+key] is not None]
+                      level[prefix]["mean_run_"+key]=st.mean(vals) if vals else None
+              for key in ("median_ms","p95_ms","p99_ms","delivery"):
+                  vals=[p["delta_"+key] for p in rr if p["delta_"+key] is not None]
+                  if vals:
+                      boot=sorted(st.mean(rng.choices(vals,k=len(vals))) for _ in range(5000))
+                      level["paired_delta_"+key]={"n":len(vals),"mean":st.mean(vals),"bootstrap_95":[boot[125],boot[4874]]}
+              out["levels"][str(rate)]=level
+          out["complete"]=len(valid)==10 and len({r["replicate"] for r in valid})==10
+          Path("summary/aggregate.json").write_text(json.dumps(out,indent=2))
+          print(json.dumps(out,indent=2))
+          if not out["complete"]: raise SystemExit("Incomplete series; partial results retained")
+          PY
+      - name: Upload aggregate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kie-map-summary
+          path: summary/
+          retention-days: 90
