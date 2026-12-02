@@ -194,8 +194,9 @@ def run():
     t0=time.monotonic()
     fault_offset=random.Random(args.replicate).uniform(5,7)
     due={1:t0+POLL,3:t0+.1}
-    map_due=t0;map_seq=0
-    while time.monotonic()<t0+DURATION:
+    # Fixed integer count and absolute deadlines: no accumulated rounding.
+    map_seq=0;map_count=int(DURATION*MAP_RATE)
+    while time.monotonic()<t0+DURATION or map_seq<map_count:
         drain()
         now=time.monotonic()
         if args.scenario=="crash_restart" and fault_at is None and now>=t0+fault_offset:
@@ -215,8 +216,8 @@ def run():
                 if a.ready.is_set() and a.p.poll() is None:
                     seq[master]+=1;nonce=secrets.randbits(64)
                     issue(master,"kie",seq[master],pack(1,master,seq[master],nonce),nonce)
-        while now>=map_due and map_due<t0+DURATION:
-            map_seq+=1;issue(3,"map",map_seq,begin(map_seq));map_due+=1/MAP_RATE
+        while map_seq<map_count and now>=t0+map_seq/MAP_RATE:
+            map_seq+=1;issue(3,"map",map_seq,begin(map_seq))
         time.sleep(.0005)
     until=time.monotonic()+2
     while time.monotonic()<until:
