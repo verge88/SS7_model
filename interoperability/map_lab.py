@@ -1,0 +1,209 @@
+"""Paired, open-loop SCCP service load experiment, only inside isolated network namespace."""
+import argparse, csv, hashlib, hmac, json, os, queue, random, secrets, struct, subprocess, threading, time
+from pathlib import Path
+from statistics import median
+from map_fixture import begin, end, validate, self_test
+
+args=argparse.ArgumentParser()
+args.add_argument("--replicate",type=int,required=True)
+args=args.parse_args()
+OUT=Path("results/interoperability")
+OUT.mkdir(parents=True,exist_ok=True)
+KEY=secrets.token_bytes(32)
+HDR=struct.Struct("!BHHIIQ")
+DURATION=20
+RATES=(20,50,100)
+KIE_RATE=20
+DRAIN=3
+rows=[]
+errors=[]
+lock=threading.Lock()
+pending={}
+agents=[]
+last_cycle=0
+next_id=0
+stop=threading.Event()
+
+def unit(kind,cycle,nonce,report=b""):
+    hdr=HDR.pack(0x10|kind,1,2,cycle,int(time.time()),nonce)
+    return hdr+hmac.digest(KEY,hdr+hashlib.sha256(report).digest(),"sha256")+report
+
+def decode(raw,kind):
+    if len(raw)<53: raise ValueError("short KIE")
+    hdr,tag,report=raw[:21],raw[21:53],raw[53:]
+    if not hmac.compare_digest(tag,hmac.digest(KEY,hdr+hashlib.sha256(report).digest(),"sha256")):
+        raise ValueError("HMAC")
+    typ,m,s,n,t,k=HDR.unpack(hdr)
+    if typ!=(0x10|kind) or (m,s)!=(1,2): raise ValueError("identity")
+    if abs(int(time.time())-t)>10: raise ValueError("freshness")
+    return n,k,report
+
+class Agent:
+    def __init__(self,pc):
+        self.pc=pc
+        self.log=open(OUT/f"agent-{pc}.log","w")
+        self.p=subprocess.Popen(["./interoperability/sccp_agent",str(pc),"1"],
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.log,text=True,bufsize=1)
+        agents.append(self)
+        self.ready=threading.Event()
+        self.thread=threading.Thread(target=self.read,daemon=True)
+        self.thread.start()
+        if not self.ready.wait(12): raise RuntimeError(f"agent {pc} not ready")
+    def send(self,dest,ssn,data):
+        self.p.stdin.write(f"{dest} {ssn} {ssn} {data.hex()}\n")
+        self.p.stdin.flush()
+    def read(self):
+        global last_cycle
+        try:
+            for line in self.p.stdout:
+                line=line.strip()
+                if line=="READY":
+                    self.ready.set()
+                    continue
+                if line.startswith("TXERR"):
+                    with lock: errors.append({"pc":self.pc,"error":line})
+                    continue
+                if not line.startswith("RX "): continue
+                _,src,ssn,dst,hexdata=line.split()
+                src,ssn,dst=int(src),int(ssn),int(dst)
+                if src!=3-self.pc or ssn!=dst or dst not in (200,201):
+                    raise ValueError("unexpected address")
+                raw=bytes.fromhex(hexdata)
+                if dst==201:
+                    ident=validate(raw,response=self.pc==1)
+                    if self.pc==2:
+                        self.send(1,201,end(ident))
+                        continue
+                    service="map"
+                else:
+                    ident,nonce,report=decode(raw,1 if self.pc==2 else 2)
+                    if self.pc==2:
+                        if report or ident<=last_cycle:
+                            raise ValueError("request replay or report")
+                        last_cycle=ident
+                        size=(53,140,200,240)[ident%4]
+                        self.send(1,200,unit(2,ident,nonce,bytes(j%256 for j in range(size-53))))
+                        continue
+                    service="kie"
+                now=time.monotonic_ns()
+                with lock:
+                    entry=pending.get((service,ident))
+                    if entry is None:
+                        errors.append({"pc":self.pc,"error":"unsolicited response","id":ident})
+                        continue
+                    if entry["received_ns"]:
+                        errors.append({"pc":self.pc,"error":"duplicate response","id":ident})
+                        continue
+                    if service=="map":
+                        if raw!=end(ident): raise ValueError("MAP result differs")
+                    else:
+                        size=(53,140,200,240)[ident%4]
+                        if nonce!=entry["_nonce"] or len(raw)!=size or report!=bytes(j%256 for j in range(size-53)):
+                            raise ValueError("KIE response payload differs")
+                    entry["received_ns"]=now
+        except Exception as exc:
+            with lock: errors.append({"pc":self.pc,"error":repr(exc)})
+        finally:
+            if not stop.is_set():
+                with lock: errors.append({"pc":self.pc,"error":"reader terminated unexpectedly"})
+    def close(self):
+        self.p.terminate()
+        try: self.p.wait(timeout=3)
+        except subprocess.TimeoutExpired: self.p.kill();self.p.wait()
+        self.thread.join(timeout=2)
+        self.log.close()
+
+def cpu_ticks(pid):
+    try:
+        # /proc stat after final ')' starts at field 3.
+        fields=Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()
+        return int(fields[11])+int(fields[12])
+    except (OSError,ValueError,IndexError): return None
+
+def rss_kib(pid):
+    try:
+        return int(next(l for l in Path(f"/proc/{pid}/status").read_text().splitlines() if l.startswith("VmRSS:")).split()[1])
+    except (OSError,ValueError,StopIteration): return None
+
+def phase(a,b,rate,mode,order):
+    global next_id
+    plan=[(j/rate,"map") for j in range(rate*DURATION)]
+    if mode=="coexistence":
+        plan.extend(((j+.5)/KIE_RATE,"kie") for j in range(KIE_RATE*DURATION))
+    plan.sort()
+    pids={"agent1":a.p.pid,"agent2":b.p.pid,"controller":os.getpid(),"stp":int(os.environ["STP_PID"])}
+    cpu0={k:cpu_ticks(v) for k,v in pids.items()}
+    t0=time.monotonic_ns()
+    wall0=time.time_ns()
+    phase_rows=[]
+    for offset,service in plan:
+        target=t0+int(offset*1e9)
+        remaining=(target-time.monotonic_ns())/1e9
+        if remaining>0: time.sleep(remaining)
+        next_id+=1
+        ident=next_id
+        nonce=secrets.randbits(64)
+        raw=begin(ident) if service=="map" else unit(1,ident,nonce)
+        entry=dict(replicate=args.replicate,rate=rate,mode=mode,order=order,service=service,
+                   id=ident,scheduled_ns=target,sent_ns=0,received_ns=0,
+                   request_bytes=len(raw),response_bytes=len(end(ident)) if service=="map" else (53,140,200,240)[ident%4],
+                   _payload=raw,_nonce=nonce)
+        with lock:
+            pending[(service,ident)]=entry
+            rows.append(entry)
+            phase_rows.append(entry)
+            entry["sent_ns"]=time.monotonic_ns()
+        try: a.send(2,201 if service=="map" else 200,raw)
+        except Exception as exc:
+            with lock: errors.append({"id":ident,"error":repr(exc)})
+            raise
+    elapsed=(time.monotonic_ns()-t0)/1e9
+    # Fixed application deadline of 2 seconds per transaction; drain for late responses.
+    time.sleep(DRAIN)
+    cpu1={k:cpu_ticks(v) for k,v in pids.items()}
+    wall1=time.time_ns()
+    result={"rate":rate,"mode":mode,"order":order,"scheduled_seconds":DURATION,
+            "send_elapsed_seconds":elapsed,"wall_start_ns":wall0,"wall_end_ns":wall1,
+            "cpu_seconds_including_drain":{k:(cpu1[k]-cpu0[k])/os.sysconf("SC_CLK_TCK") if cpu1[k] is not None and cpu0[k] is not None else None for k in pids},
+            "rss_kib_end":{k:rss_kib(v) for k,v in pids.items()}}
+    for service in ("map","kie"):
+        rr=[v for v in phase_rows if v["service"]==service]
+        if not rr: continue
+        rtts=sorted((v["received_ns"]-v["sent_ns"])/1e6 for v in rr if v["received_ns"] and v["received_ns"]-v["sent_ns"]<=2e9)
+        lag=sorted((v["sent_ns"]-v["scheduled_ns"])/1e6 for v in rr)
+        def quant(a,p): return a[max(0,(p*len(a)+99)//100-1)] if a else None
+        result[service]={"attempted":len(rr),"on_time":len(rtts),"late_or_missing":len(rr)-len(rtts),
+                         "delivery":len(rtts)/len(rr),"median_ms":median(rtts) if rtts else None,
+                         "p95_ms":quant(rtts,95),"p99_ms":quant(rtts,99),"max_ms":max(rtts) if rtts else None,
+                         "send_lag_p95_ms":quant(lag,95),"send_lag_max_ms":max(lag),
+                         "offered_per_second":len(rr)/max(DURATION,elapsed)}
+    print(json.dumps(result),flush=True)
+    return result
+
+results=[]
+try:
+    self_test()
+    a,b=Agent(1),Agent(2)
+    rng=random.Random(args.replicate)
+    rates=list(RATES)
+    rng.shuffle(rates)
+    for rate in rates:
+        modes=["baseline","coexistence"]
+        rng.shuffle(modes)
+        for mode in modes:
+            results.append(phase(a,b,rate,mode,len(results)))
+    assert len(rows)==2*DURATION*sum(RATES)+DURATION*KIE_RATE*len(RATES)
+    if errors: raise RuntimeError(f"{len(errors)} protocol/application errors: {errors[:5]}")
+finally:
+    stop.set()
+    for agent in agents: agent.close()
+    with (OUT/"map_transactions.csv").open("w") as f:
+        fields=["replicate","rate","mode","order","service","id","scheduled_ns","sent_ns","received_ns",
+                "request_bytes","response_bytes","rtt_ms","on_time"]
+        w=csv.DictWriter(f,fieldnames=fields,extrasaction="ignore")
+        w.writeheader()
+        for row in rows:
+            rtt=(row["received_ns"]-row["sent_ns"])/1e6 if row["received_ns"] else None
+            w.writerow(dict(row,rtt_ms=rtt,on_time=int(rtt is not None and rtt<=2000)))
+    (OUT/"map_metrics.json").write_text(json.dumps({"replicate":args.replicate,"phases":results,"errors":errors},indent=2))
+    print("SUMMARY",json.dumps({"replicate":args.replicate,"phases":len(results),"transactions":len(rows),"errors":len(errors)}),flush=True)
