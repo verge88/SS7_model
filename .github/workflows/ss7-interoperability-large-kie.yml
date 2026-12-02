@@ -1,0 +1,149 @@
+name: KIE SCCP size boundary and authenticated paging study
+on:
+  workflow_dispatch:
+  push:
+    branches: [study/kie-sigtran-large-kie]
+    paths:
+      - interoperability/**
+      - .github/workflows/ss7-interoperability-large-kie.yml
+permissions:
+  contents: read
+jobs:
+  load:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        replicate: [1,2,3,4,5,6,7,8,9,10]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install same distribution protocol stack
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends osmo-stp libosmo-sigtran-dev libosmocore-dev pkg-config tcpdump tshark
+          mkdir -p results/interoperability
+          dpkg-query -W osmo-stp libosmo-sigtran-dev libosmocore-dev tcpdump tshark > results/interoperability/versions.txt
+          uname -a >> results/interoperability/versions.txt
+          lscpu > results/interoperability/cpu.txt
+          sudo modprobe sctp || true
+          python3 -c 'import socket; socket.socket(socket.AF_INET,socket.SOCK_STREAM,132).close()'
+      - name: Install pinned ASN.1 decoder and verify fixtures
+        run: |
+          python3 -m pip install --target .pycrate pycrate==0.7.11
+          PYTHONPATH="$PWD/.pycrate" python3 interoperability/map_fixture.py | tee results/interoperability/map_preflight.txt
+          PYTHONPATH="$PWD/.pycrate" python3 -c 'from importlib.metadata import version; print("pycrate",version("pycrate"))' >> results/interoperability/versions.txt
+      - name: Build validated SCCP adapter
+        run: |
+          cc -Wall -O2 interoperability/sccp_agent.c -o interoperability/sccp_agent $(pkg-config --cflags --libs libosmo-sigtran libosmocore) -ltalloc
+      - name: Test SCCP size limits and authenticated KIE pages
+        env:
+          REPLICATE: ${{ matrix.replicate }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=results/interoperability
+          sudo unshare -n bash -c '
+            set -euo pipefail
+            ip link set lo up
+            ip addr show > results/interoperability/network.txt
+            ip route show >> results/interoperability/network.txt
+            osmo-stp -c interoperability/osmo-stp.cfg > results/interoperability/stp.log 2>&1 &
+            stp=$!
+            tcpdump -i lo -B 8192 -U -s 0 -w results/interoperability/traffic.pcap "sctp port 2905" > results/interoperability/capture.log 2>&1 &
+            cap=$!
+            cleanup() { kill -INT "$cap" 2>/dev/null || true; wait "$cap" || true; kill "$stp" 2>/dev/null || true; wait "$stp" || true; }
+            trap cleanup EXIT
+            sleep 2
+            kill -0 "$stp"
+            STP_PID="$stp" PYTHONPATH="$PWD/.pycrate" timeout 240 python3 -u interoperability/large_kie_lab.py --replicate "$1"
+          ' bash "$REPLICATE" || { sudo chown -R "$(id -u):$(id -g)" "$out"; cat "$out/stp.log" | tail -50; exit 1; }
+          sudo chown -R "$(id -u):$(id -g)" "$out"
+      - name: Decode captured wire traffic
+        if: always()
+        run: |
+          set -e
+          out=results/interoperability
+          test -s "$out/traffic.pcap"
+          tshark -r "$out/traffic.pcap" -Y sccp -T fields -e frame.number -e frame.time_epoch -e frame.len -e sccp.message_type > "$out/sccp_frames.tsv"
+          test -s "$out/sccp_frames.tsv"
+          wc -l "$out/sccp_frames.tsv"
+          cut -f4 "$out/sccp_frames.tsv" | sort | uniq -c > "$out/sccp_type_counts.txt"
+          cat "$out/sccp_type_counts.txt"
+          cat "$out/capture.log"
+          tshark -r "$out/traffic.pcap" -o tcap.ssn:201 -Y tcap -T fields -e frame.number -e frame.time_epoch -e _ws.col.Protocol -e _ws.col.Info > "$out/tcap_frames.tsv"
+          test -s "$out/tcap_frames.tsv"
+          tshark -r "$out/traffic.pcap" -o tcap.ssn:201 -Y gsm_map -T fields -e frame.number -e _ws.col.Info > "$out/map_frames.tsv"
+          test -s "$out/map_frames.tsv"
+          wc -l "$out/tcap_frames.tsv" "$out/map_frames.tsv"
+      - name: Preserve wire evidence and raw observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kie-large-${{ matrix.replicate }}
+          path: results/interoperability/
+          retention-days: 90
+  aggregate:
+    needs: load
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kie-large-*
+          path: collected
+      - name: Summarize size boundary and paging
+        env:
+          JOB_RESULT: ${{ needs.load.result }}
+        run: |
+          mkdir -p summary
+          python3 - <<'PY'
+          import csv,json,os,statistics as st
+          from pathlib import Path
+          runs=[json.loads(p.read_text()) for p in Path("collected").glob("*/large_kie_metrics.json")]
+          rows=[]
+          for r in runs:
+              for d in r["direct"]: rows.append(dict(replicate=r["replicate"],**d))
+          with open("summary/direct.csv","w") as f:
+              fields=["replicate","size_bytes","status","received_bytes","authenticated","send_error"]
+              w=csv.DictWriter(f,fieldnames=fields);w.writeheader();w.writerows(rows)
+          out={"available_replicates":len(runs),"passed_replicates":sum(r["passed"] for r in runs),
+               "native_xudt_claimed":False,"direct":{},"paging":{},"checks":{}}
+          for size in (53,140,200,240,250,255,256,300,480):
+              rr=[r for r in rows if r["size_bytes"]==size]
+              out["direct"][str(size)]={"attempted":len(rr),"exact":sum(r["status"]=="exact" for r in rr),
+                    "authenticated":sum(r["authenticated"] for r in rr),
+                    "mismatch":sum(r["status"]=="mismatch" for r in rr),
+                    "timeout":sum(r["status"]=="timeout" for r in rr),
+                    "received_sizes":sorted(set(r["received_bytes"] for r in rr))}
+          details=[]
+          for r in runs:
+              for size,v in r["metrics"].items():details.append(dict(replicate=r["replicate"],report_bytes=int(size),**v))
+          with open("summary/paging.csv","w") as f:
+              fields=["replicate","report_bytes","completed","pages","median_ms","p95_ms","max_ms","user_bytes_no_duplicate"]
+              w=csv.DictWriter(f,fieldnames=fields);w.writeheader();w.writerows(details)
+          for size in (256,512,1024,2048,4096):
+              rr=[r for r in details if r["report_bytes"]==size]
+              out["paging"][str(size)]={"completed":sum(r["completed"] for r in rr),"expected":120,
+                    "pages":sorted(set(r["pages"] for r in rr)),
+                    "user_bytes_no_duplicate":sorted(set(r["user_bytes_no_duplicate"] for r in rr)),
+                    "mean_run_median_ms":st.mean(r["median_ms"] for r in rr) if rr else None,
+                    "mean_run_p95_ms":st.mean(r["p95_ms"] for r in rr) if rr else None}
+          names=("tampered_page","wrong_nonce","conflicting_duplicate","oversize_metadata","incomplete_report_timeout","previous_cycle_replay","whole_report_integrity")
+          for name in names:out["checks"][name]=sum(r["checks"].get(name,False) for r in runs)
+          out["complete"]=len(runs)==10 and len({r["replicate"] for r in runs})==10 and all(r["passed"] for r in runs) and os.environ["JOB_RESULT"]=="success"
+          Path("summary/aggregate.json").write_text(json.dumps(out,indent=2))
+          print(json.dumps(out,indent=2))
+          if not out["complete"]: raise SystemExit("Incomplete series; all available observations retained")
+          PY
+      - name: Upload aggregate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kie-large-summary
+          path: summary/
+          retention-days: 90
