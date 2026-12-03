@@ -27,6 +27,7 @@ DEFAULT_BRANCH = os.environ.get("DEFAULT_BRANCH", "main")
 DEADLINE = time.monotonic() + 48 * 60
 MAX_ITEMS = 120
 MIN_REMAINING = 100
+MAX_API_REQUESTS = 850
 # GitHub recommends at least a second between mutating requests.
 LAST_WRITE = 0.0
 REMAINING = None
@@ -46,6 +47,7 @@ class APIError(Exception):
 
 class SafeRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        observe(headers)  # Account for the API response before following the ZIP redirect.
         old = urllib.parse.urlsplit(req.full_url)
         new = urllib.parse.urlsplit(newurl)
         if new.scheme != "https":
@@ -61,6 +63,8 @@ OPENER = urllib.request.build_opener(SafeRedirect())
 def budget():
     if time.monotonic() >= DEADLINE:
         raise Deferred("time budget reached")
+    if STATS["api_requests"] >= MAX_API_REQUESTS:
+        raise Deferred("local API request budget reached")
     if REMAINING is not None and REMAINING < MIN_REMAINING:
         raise Deferred(f"API budget reserve reached ({REMAINING} remaining, reset {RESET})")
     if STATS["new_items"] >= MAX_ITEMS:
@@ -290,7 +294,9 @@ def preserve(run,obj,kind):
         expected=obj.get("size_in_bytes",0)
         if expected and shutil.disk_usage(tmp).free<expected+2*1024**3:
             raise RuntimeError("insufficient temporary disk")
-        api(endpoint,output=original,binary=True)
+        # Actions ZIP/log endpoints return a signed redirect with JSON Accept.
+        # Only the release-asset download endpoint requires octet-stream Accept.
+        api(endpoint,output=original)
         if not zipfile.is_zipfile(original):
             raise RuntimeError("source is not a ZIP")
         checksum=digest(original);size=original.stat().st_size
@@ -362,7 +368,7 @@ def main():
             except Deferred:
                 raise
             except APIError as e:
-                if e.status in (401,403):
+                if e.status in (401,403,415):
                     raise  # permissions error must not trigger thousands of attempts
                 if e.status in (404,410):
                     STATS["source_unavailable"]+=1
@@ -378,7 +384,7 @@ def main():
             except Deferred:
                 raise
             except APIError as e:
-                if e.status in (401,403):raise
+                if e.status in (401,403,415):raise
                 if e.status in (404,410):
                     STATS["unavailable_logs"]+=1
                 else:
