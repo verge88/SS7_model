@@ -56,8 +56,9 @@ def health_features(d,edges):
     assert len(h)==38,len(h)
     return d,h
 
-def generate(seed,out):
-    raw,_,m=simulate(seed,hours=6,profile=profile(seed),replay=True,node_processing=True,
+def generate(seed,out,profile_name=None):
+    profile_name=profile(seed) if profile_name is None else profile_name
+    raw,_,m=simulate(seed,hours=6,profile=profile_name,replay=True,node_processing=True,
         processing_telemetry=True,benign_processor_noise=True,technical_faults=True,
         independent_health=True,worker_faults=True,memory_faults=True,route_faults=True)
     # Exact original feature extraction, not a reconstruction of column names.
@@ -82,7 +83,7 @@ def generate(seed,out):
     pd.concat([d[META],feature],axis=1).to_pickle(out/"data.pkl")
     (out/"columns.json").write_text(json.dumps(cols))
     (out/"transport.json").write_text(json.dumps(m,indent=2))
-    print("WORLD",seed,profile(seed),len(d),len(full),len(h),flush=True)
+    print("WORLD",seed,profile_name,len(d),len(full),len(h),flush=True)
 
 def read(root,seeds):
     d,c=P.load(root,seeds)
