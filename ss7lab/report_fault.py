@@ -7,7 +7,8 @@ unchanged. No real protocol implementation or operational instructions.
 from collections import defaultdict,Counter
 import numpy as np
 
-def extend_report_schedule(topo,episodes,faults,windows,seed,episode_type):
+def extend_report_schedule(topo,episodes,faults,windows,seed,episode_type,mode="full"):
+    assert mode in ("full","partial","intermittent")
     rng=np.random.default_rng(np.random.SeedSequence([seed,940001]))
     result=list(faults);occupied=defaultdict(list)
     for x in episodes+list(faults):occupied[x.node].append((x.start,x.stop))
@@ -20,21 +21,28 @@ def extend_report_schedule(topo,episodes,faults,windows,seed,episode_type):
                 if all(a+length+2<=x or a>=b+2 for x,b in occupied[n])]
             if not choices:raise RuntimeError("report freeze placement")
             n,a=choices[int(rng.integers(len(choices)))]
-            result.append(episode_type(next_id,"report_freeze",n,a,a+length,1.,"standalone"))
+            result.append(episode_type(next_id,"report_freeze",n,a,a+length,1.,"standalone" if mode=="full" else mode))
             next_id+=1;occupied[n].append((a,a+length))
     return result
 
 class ReportCache:
     def __init__(self):
         self.last={};self.frozen=0;self.changed=0
-    def publish(self,observed,frozen):
+    def publish(self,observed,frozen,partial=False):
         assert frozen<=set(observed)
         out={}
         for node,value in observed.items():
             current=Counter(value)
             if node in frozen:
                 assert node in self.last
-                c=self.last[node].copy()
+                if partial:
+                    c=current.copy()
+                    # Only the processor counter block retains its previous snapshot.
+                    for k in set(current)|set(self.last[node]):
+                        if k[0]=="proc":
+                            if k in self.last[node]:c[k]=self.last[node][k]
+                            else:c.pop(k,None)
+                else:c=self.last[node].copy()
                 self.frozen+=1;self.changed+=int(c!=current)
             else:c=current
             out[node]=c

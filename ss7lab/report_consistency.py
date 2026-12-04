@@ -159,7 +159,7 @@ def evaluate(root,condition,model_dir,evidence_dir,calibration,out):
     f=np.logical_or.reduce([p[h] for h in V8.CAUSES])
     pred=d[META].copy();pred["base_decision"]=state;pred["decision"]=new
     pred["attack_alarm"]=a;pred["known_fault_alarm"]=f
-    pred["generic_alarm"]=p["any"]|warning;pred["degradation_alarm"]=alarm
+    pred["base_generic_alarm"]=p["any"];pred["generic_alarm"]=p["any"]|warning;pred["degradation_alarm"]=alarm
     pred["fresh_kie"]=(d.kie_received.eq(1)&d.kie_age.eq(0)).to_numpy()
     pred["report_observation_available"]=av;pred["report_warning"]=warning
     for h in V8.HEADS:pred[h+"_alarm"]=p[h] if h!="any" else p[h]|warning
@@ -194,6 +194,7 @@ def aggregate(root,out):
     for condition,r,p in zip(CONDITIONS,rs,ps):
         d=ps[1].loc[novel]
         base=p.copy();base["decision"]=base.base_decision
+        base["generic_alarm"]=base["any_alarm"]=base.base_generic_alarm
         # The evidence episode metric uses the same three consecutive
         # warnings as any-alert metrics, not just one warning per episode.
         ev=p.copy();ev["decision"]=np.where(p.report_warning,4,0)

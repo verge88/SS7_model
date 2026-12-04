@@ -66,7 +66,7 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False,independent_health=False,worker_faults=False,memory_faults=False,route_faults=False,memory_lifecycle=False,memory_lifetime_profile="standard",report_freeze=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False,independent_health=False,worker_faults=False,memory_faults=False,route_faults=False,memory_lifecycle=False,memory_lifetime_profile="standard",report_freeze=False,report_freeze_mode="full"):
     assert memory_lifecycle or memory_lifetime_profile=="standard"
     assert not without_truthful or replay
     assert not exposure or replay
@@ -118,11 +118,13 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         from .route_faults import extend_route_schedule,RouteTable
         faults=extend_route_schedule(topo,eps,faults,windows,seed,Episode)
         e.route_table=RouteTable(e,seed)
+    assert report_freeze_mode in ("full","partial","intermittent")
+    assert report_freeze or report_freeze_mode=="full"
     report_cache=None
     if report_freeze:
         assert route_faults and replay
         from .report_fault import extend_report_schedule,ReportCache
-        faults=extend_report_schedule(topo,eps,faults,windows,seed,Episode)
+        faults=extend_report_schedule(topo,eps,faults,windows,seed,Episode,mode=report_freeze_mode)
         report_cache=ReportCache()
     observer=None
     if independent_health:
@@ -254,8 +256,9 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
                     claimed[n]=c
                 else:claimed[n]=claimed_report(c,labels.get(n),reports)
             if report_cache is not None:
-                frozen={x.node for x in fault_active[epoch] if x.kind=="report_freeze"}
-                claimed=report_cache.publish(claimed,frozen)
+                frozen={x.node for x in fault_active[epoch] if x.kind=="report_freeze"
+                        and (report_freeze_mode!="intermittent" or (epoch-x.start)%2==0)}
+                claimed=report_cache.publish(claimed,frozen,partial=report_freeze_mode=="partial")
             h.poll(epoch,claimed)
         e.run((w+1)*DT)
         if calibration_audit and (w+1)%120==0:
@@ -314,7 +317,9 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         metrics["memory_model"]=e.memory_pool.metrics()
     if e.route_table is not None:
         metrics["route_model"]=e.route_table.metrics()
-    if report_cache is not None:metrics["report_cache"]=report_cache.metrics()
+    if report_cache is not None:
+        metrics["report_cache"]=report_cache.metrics()
+        if report_freeze_mode!="full":metrics["report_cache"]["mode"]=report_freeze_mode
     return df,eps,metrics
 
 def main():
