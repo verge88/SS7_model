@@ -14,6 +14,7 @@ class HealthObserver:
         self.records=defaultdict(list)
         self.edge_rows=[];self.current={}
         self.worker_watchdog=worker_watchdog;self.worker_records=defaultdict(list)
+        self.memory_records={}
     def schedule(self,epoch):
         # Independent missing-observation stream, not tied to incident labels.
         rng=np.random.default_rng(np.random.SeedSequence([self.seed,820101,epoch]))
@@ -26,6 +27,16 @@ class HealthObserver:
                 r=np.random.default_rng(np.random.SeedSequence([self.seed,850102,epoch,n]))
                 for offset in (3.,13.,23.):
                     if r.random()>=.05:self.e.at(epoch*DT+offset,self.worker_probe,epoch,n)
+        if self.e.memory_pool is not None:
+            for n in self.e.topo.monitored:
+                r=np.random.default_rng(np.random.SeedSequence([self.seed,860103,epoch,n]))
+                if r.random()>=.05:self.e.at(epoch*DT+27.,self.memory_probe,epoch,n)
+    def memory_probe(self,epoch,node):
+        # Snapshot before the next workload epoch; no schedule or incident label.
+        pressure,attempted,rejected=self.e.memory_pool.observe(node)
+        r=np.random.default_rng(np.random.SeedSequence([self.seed,860104,epoch,node]))
+        self.memory_records[epoch,node]=(float(np.clip(pressure+r.normal(0,.012),0.,1.5)),
+            rejected/max(attempted,1),float(attempted>0))
     def worker_probe(self,epoch,node):
         # Local watchdog transaction through the very same availability gate
         # used by data forwarding. Management agent remains separate.
@@ -84,6 +95,11 @@ class HealthObserver:
                 samples=self.worker_records.pop((epoch,n),[])
                 d["health_worker_coverage"]=len(samples)/3.
                 d["health_worker_success"]=float(np.mean(samples)) if samples else np.nan
+            if e.memory_pool is not None:
+                z=self.memory_records.pop((epoch,n),None)
+                d["health_mem_valid"]=int(z is not None)
+                d["health_mem_pressure"]=z[0] if z is not None else np.nan
+                d["health_mem_reject_ratio"]=z[1] if z is not None and z[2] else np.nan
             self.current[n]=d
     def features(self,node):
         return self.current[node].copy()

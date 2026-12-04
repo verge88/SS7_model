@@ -66,7 +66,7 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False,independent_health=False,worker_faults=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False,independent_health=False,worker_faults=False,memory_faults=False):
     assert not without_truthful or replay
     assert not exposure or replay
     assert not episode_exposure or replay
@@ -107,6 +107,11 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         assert technical_faults and independent_health
         from .worker_faults import extend_schedule
         faults=extend_schedule(topo,eps,faults,windows,seed,Episode)
+    if memory_faults:
+        assert worker_faults and technical_faults and independent_health
+        from .memory_faults import extend_memory_schedule,MemoryPool
+        faults=extend_memory_schedule(topo,eps,faults,windows,seed,Episode)
+        e.memory_pool=MemoryPool(e,seed)
     observer=None
     if independent_health:
         assert technical_faults
@@ -141,6 +146,7 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
             # Uncalibrated independent background-work sensitivity; no labels.
             e.processor_background={n:float(.00012*proc_rng.lognormal(-.5,.9)+(0.0015 if proc_rng.random()<.03 else 0.)) for n in topo.monitored}
         incidents=active[w];by={x.node:x for x in incidents}
+        if e.memory_pool is not None:e.memory_pool.begin(w,fault_active[w])
         # Optional v0.27 surrogate: compromise causes node-local processing
         # capacity loss independent of report honesty. Attack counts, targets,
         # severities, routes and report-masking modes are otherwise unchanged.
@@ -288,6 +294,8 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         metrics["probe_wire_bytes"]=sum(v for (k,c),v in e.bits.items() if c=="probe")/8
         metrics["probe_max_util"]=max((e.bits[k,"probe"]/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0)
         metrics["max_total_util_including_probes"]=max((sum(e.bits[k,c] for c in ("kie","data","probe"))/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0)
+    if e.memory_pool is not None:
+        metrics["memory_model"]=e.memory_pool.metrics()
     return df,eps,metrics
 
 def main():
