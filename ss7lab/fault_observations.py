@@ -16,6 +16,7 @@ class HealthObserver:
         self.worker_watchdog=worker_watchdog;self.worker_records=defaultdict(list)
         self.memory_records={}
         self.route_records={}
+        self.lifecycle_records={}
     def schedule(self,epoch):
         # Independent missing-observation stream, not tied to incident labels.
         rng=np.random.default_rng(np.random.SeedSequence([self.seed,820101,epoch]))
@@ -46,6 +47,13 @@ class HealthObserver:
         r=np.random.default_rng(np.random.SeedSequence([self.seed,860104,epoch,node]))
         self.memory_records[epoch,node]=(float(np.clip(pressure+r.normal(0,.012),0.,1.5)),
             rejected/max(attempted,1),float(attempted>0))
+        if self.e.memory_pool.ledger is not None:
+            # Separate 10% missing rate and noisy quantized sampled amounts.
+            r=np.random.default_rng(np.random.SeedSequence([self.seed,900203,epoch,node]))
+            if r.random()>=.10:
+                z=self.e.memory_pool.ledger.observe(node,self.e.now)
+                self.lifecycle_records[epoch,node]=tuple(
+                    float(max(0.,round(v+r.normal(0,.002),4))) for v in z)
     def worker_probe(self,epoch,node):
         # Local watchdog transaction through the very same availability gate
         # used by data forwarding. Management agent remains separate.
@@ -114,6 +122,11 @@ class HealthObserver:
                 if z is None:z=(0.,np.nan,np.nan,0.,np.nan,np.nan)
                 for k,v in zip(("audit_coverage","mismatch","authorized_withdrawal","stats_valid","lookup_log","reject_ratio"),z):
                     d["health_route_"+k]=v
+            if e.memory_pool is not None and e.memory_pool.ledger is not None:
+                z=self.lifecycle_records.pop((epoch,n),None)
+                d["life_valid"]=int(z is not None)
+                for i,k in enumerate(("live","overdue60","overdue120","count_log")):
+                    d["life_"+k]=z[i] if z is not None else np.nan
             self.current[n]=d
     def features(self,node):
         return self.current[node].copy()

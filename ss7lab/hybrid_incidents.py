@@ -56,11 +56,11 @@ def health_features(d,edges):
     assert len(h)==38,len(h)
     return d,h
 
-def generate(seed,out,profile_name=None):
+def generate(seed,out,profile_name=None,memory_lifecycle=False):
     profile_name=profile(seed) if profile_name is None else profile_name
     raw,_,m=simulate(seed,hours=6,profile=profile_name,replay=True,node_processing=True,
         processing_telemetry=True,benign_processor_noise=True,technical_faults=True,
-        independent_health=True,worker_faults=True,memory_faults=True,route_faults=True)
+        independent_health=True,worker_faults=True,memory_faults=True,route_faults=True,memory_lifecycle=memory_lifecycle)
     # Exact original feature extraction, not a reconstruction of column names.
     # Remove privileged local/tap columns before transformation.
     raw=raw.drop(columns=[c for c in raw if c.startswith(("local_","tap_"))])
@@ -77,6 +77,15 @@ def generate(seed,out,profile_name=None):
     assert not set(full)&set(h)
     cols=full+h
     assert len(cols)==1219
+    if memory_lifecycle:
+        life=["life_valid","life_live","life_overdue60","life_overdue120","life_count_log"]
+        g=D.groups(d)
+        for k,w in (("overdue60",5),("overdue120",5),("overdue120",15)):
+            c="life_"+k+"_mean"+str(w)
+            d[c]=d["life_"+k].groupby(g).transform(lambda s:s.rolling(w,min_periods=max(3,w//2)).mean())
+            life.append(c)
+        cols+=life
+        assert len(cols)==1227
     out.mkdir(parents=True,exist_ok=True)
     # Persist float32 only for permitted feature columns.
     feature=pd.DataFrame(P.matrix(d,cols),columns=cols,index=d.index)

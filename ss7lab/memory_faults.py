@@ -43,7 +43,7 @@ def extend_memory_schedule(topo,episodes,faults,windows,seed,episode_type):
     return result
 
 class MemoryPool:
-    def __init__(self,engine,seed):
+    def __init__(self,engine,seed,lifecycle=False):
         self.e=engine;self.seed=seed
         rng=np.random.default_rng(np.random.SeedSequence([seed,860201]))
         self.capacity={n:float(rng.choice([64.,96.,128.])) for n in engine.topo.monitored}
@@ -52,11 +52,20 @@ class MemoryPool:
         self.attempted=defaultdict(int);self.rejected=defaultdict(int)
         self.total_attempted=0;self.total_rejected=0
         self.rate={};self.recoveries=0
+        self.ledger=None
+        if lifecycle:
+            from .memory_lifecycle import AllocationLedger
+            self.ledger=AllocationLedger(seed,self.capacity)
+        self.sampled_retained=defaultdict(list)
+        self.delay_rng=np.random.default_rng(np.random.SeedSequence([seed,900202])) if lifecycle else None
     def begin(self,epoch,faults):
         rate={x.node:x.severity for x in faults if x.kind=="memory_leak"}
         # Idealized successful cleanup at repair. Transient allocations remain
         # until their actual scheduled release.
         for n in self.rate.keys()-rate.keys():
+            if self.ledger is not None:
+                for token,amount in self.sampled_retained.pop(n,[]):
+                    self.ledger.free(n,token,amount)
             self.retained[n]=0.;self.recoveries+=1
         self.rate=rate
         self.attempted.clear();self.rejected.clear()
@@ -77,12 +86,23 @@ class MemoryPool:
             self.rejected[n]+=count;self.total_rejected+=count
             return False
         self.transient[n]+=buffer;self.retained[n]+=retained
-        self.e.at(self.e.now+.25,self.release,n,buffer)
+        if self.ledger is None:
+            self.e.at(self.e.now+.25,self.release,n,buffer)
+        else:
+            token=self.ledger.allocate(n,self.e.now,buffer+retained)
+            if token is not None and retained>0.:
+                self.sampled_retained[n].append((token,retained))
+            # Competing legitimate long-lived buffers, independent of labels.
+            delay=float(self.delay_rng.uniform(15.,95.)) if self.delay_rng.random()<.005 else .25
+            self.e.at(self.e.now+delay,self.release,n,buffer,token)
         return True
-    def release(self,n,buffer):
+    def release(self,n,buffer,token=None):
         self.transient[n]=max(0.,self.transient[n]-buffer)
+        if self.ledger is not None:self.ledger.free(n,token,buffer)
     def observe(self,n):
         return self.used(n)/self.capacity[n],int(self.attempted[n]),int(self.rejected[n])
     def metrics(self):
-        return dict(attempted=self.total_attempted,rejected=self.total_rejected,
+        out=dict(attempted=self.total_attempted,rejected=self.total_rejected,
             idealized_cleanups=self.recoveries,capacity_mib=self.capacity)
+        if self.ledger is not None:out["lifecycle"]=self.ledger.metrics()
+        return out
