@@ -1,0 +1,64 @@
+name: SS7 physical-state and cause diagnosis v3
+on:
+  push:
+    branches: [study/ss7-fault-diagnosis]
+    paths:
+      - 'ss7lab/incident_diagnosis.py'
+      - 'tests/test_incident_diagnosis.py'
+      - '.github/workflows/incident-diagnosis.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_incident_diagnosis.py -v
+      - run: python -m unittest discover -s tests -p 'test_fault*.py' -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [83001,83002,83003,83004,83101,83102,83201,83202,83203,83204]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m ss7lab.incident_diagnosis --seed ${{ matrix.seed }} --out world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: "${{ matrix.seed }}"
+          path: world/
+          retention-days: 90
+  evaluate:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          path: worlds
+      - run: python -m ss7lab.incident_diagnosis --input worlds --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: incident-diagnosis-results
+          path: results/
+          retention-days: 90
