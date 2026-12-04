@@ -1,0 +1,94 @@
+name: SS7 route policy diagnosis v7
+on:
+  push:
+    branches: [study/ss7-route-diagnosis]
+    paths:
+      - 'ss7lab/route_*.py'
+      - 'tests/test_route_diagnosis.py'
+      - '.github/workflows/route-diagnosis.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_route_diagnosis.py -v
+      - run: python -m unittest discover -s tests -p test_memory_diagnosis.py -v
+      - run: python -m unittest discover -s tests -p test_model.py -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [87001,87002,87003,87004,87101,87102,87201,87202,87203,87204]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.route_diagnosis --seed ${{ matrix.seed }} --out world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: "${{ matrix.seed }}"
+          path: world/
+          if-no-files-found: error
+          retention-days: 90
+  arms:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [without_route, with_route]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '87*'
+          path: worlds
+      - run: python -u -m ss7lab.route_aggregate --mode run --arm ${{ matrix.arm }} --input worlds --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v7-arm-${{ matrix.arm }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
+  aggregate:
+    needs: arms
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v7-arm-*'
+          path: arms
+      - run: python -u -m ss7lab.route_aggregate --mode merge --input arms --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: route-diagnosis-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90

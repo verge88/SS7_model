@@ -73,6 +73,7 @@ class Engine:
         self.processor_stress={};self.processor_free=defaultdict(float)
         self.worker_blocked={}
         self.memory_pool=None
+        self.route_table=None
         # Audit only: never included in the observed KIE or model inputs.
         self.audit=defaultdict(Counter)
         self.exposure_enabled=False;self.exposure=Counter()
@@ -98,6 +99,9 @@ class Engine:
         if i==len(path)-1:done(True);return
         u,v=path[i:i+2];k=(u,v);cap,prop=self.topo.links[k]
         if kind=="data" and not self.worker_available(u):
+            self.drops[kind]+=count;self.count(u,("drop",),count)
+            done(False);return
+        if kind=="data" and self.route_table is not None and not self.route_table.admit(u,path[-1],count):
             self.drops[kind]+=count;self.count(u,("drop",),count)
             done(False);return
         if kind=="data" and self.memory_pool is not None and not self.memory_pool.admit(u,count):
