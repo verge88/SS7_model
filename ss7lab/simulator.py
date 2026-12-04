@@ -66,7 +66,7 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False,independent_health=False,worker_faults=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False,independent_health=False,worker_faults=False,memory_faults=False):
     assert not without_truthful or replay
     assert not exposure or replay
     assert not episode_exposure or replay
@@ -107,6 +107,13 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         assert technical_faults and independent_health
         from .worker_faults import extend_schedule
         faults=extend_schedule(topo,eps,faults,windows,seed,Episode)
+    memory=None
+    if memory_faults:
+        assert worker_faults and independent_health and technical_faults
+        from .memory_faults import extend_schedule,MemoryPlant
+        faults=extend_schedule(topo,eps,faults,windows,seed,Episode)
+        memory=MemoryPlant(topo,seed)
+        e.memory_plant=memory
     observer=None
     if independent_health:
         assert technical_faults
@@ -141,6 +148,7 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
             # Uncalibrated independent background-work sensitivity; no labels.
             e.processor_background={n:float(.00012*proc_rng.lognormal(-.5,.9)+(0.0015 if proc_rng.random()<.03 else 0.)) for n in topo.monitored}
         incidents=active[w];by={x.node:x for x in incidents}
+        if memory is not None:memory.begin(w,fault_active[w])
         # Optional v0.27 surrogate: compromise causes node-local processing
         # capacity loss independent of report honesty. Attack counts, targets,
         # severities, routes and report-masking modes are otherwise unchanged.
@@ -236,6 +244,7 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
                 else:claimed[n]=claimed_report(c,labels.get(n),reports)
             h.poll(epoch,claimed)
         e.run((w+1)*DT)
+        if memory is not None and w<windows:memory.close(w)
         if calibration_audit and (w+1)%120==0:
             for k,(cap,_) in topo.links.items():
                 if topo.nodes[k[0]].role=="SP" and topo.nodes[k[1]].role=="STP" or topo.nodes[k[1]].role=="SP" and topo.nodes[k[0]].role=="STP":
@@ -250,6 +259,7 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
                     fault=fault_labels.get(n)
                     row.update(fault=fault.kind if fault else "none",fault_episode=fault.id if fault else -1)
                 if observer is not None:row.update(observer.features(n))
+                if memory is not None:row.update(memory.observe(epoch,n))
                 rows.append(row)
                 if exposure:
                     exposure_rows.append((n,epoch,int(e.exposure.pop((epoch,n),0))))
@@ -283,6 +293,8 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         metrics["fault_episodes"]=[asdict(x) for x in faults]
         metrics["placement_fallbacks"]=placements
         for x in faults:assert (df.fault_episode==x.id).sum()==x.stop-x.start
+    if memory is not None:
+        metrics["memory_model"]="synthetic normalized resource capacity; separate resource observations"
     if observer is not None:
         metrics["health_edges"]=observer.edge_rows
         metrics["probe_wire_bytes"]=sum(v for (k,c),v in e.bits.items() if c=="probe")/8

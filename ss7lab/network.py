@@ -112,6 +112,8 @@ class Engine:
             wait=max(ready-self.now,0.)
             extra=count*(.0007+.0035*min(stress,1.5))*getattr(self,"processor_extra_scale",1.) if stress>0 else 0.
             extra+=count*getattr(self,"processor_background",{}).get(u,0.)
+            memory=getattr(self,"memory_plant",None)
+            if memory is not None:extra+=memory.service(u,count)
             if getattr(self.topo,"processing_telemetry_enabled",False):
                 # Ordinary node-health telemetry. A small baseline busy time is
                 # present for all forwarded traffic; compromise adds processing
