@@ -42,9 +42,23 @@ def extend_memory_schedule(topo,episodes,faults,windows,seed,episode_type):
         assert all(b<=c for (_,b),(c,_) in zip(spans,spans[1:]))
     return result
 
+def legitimate_delay(rng,profile="standard"):
+    """Same rare-delay probability and RNG consumption in paired arms."""
+    assert profile in ("standard","long_tail")
+    if rng.random()>=.005:return .25
+    d=float(rng.uniform(15.,95.))
+    if profile=="standard":return d
+    # Half of rare long-lived buffers keep the original duration distribution;
+    # half receive a legitimate lifetime of 120--900 seconds.
+    return 15.+2*(d-15.) if d<55. else 120.+19.5*(d-55.)
+
 class MemoryPool:
-    def __init__(self,engine,seed,lifecycle=False):
+    def __init__(self,engine,seed,lifecycle=False,lifetime_profile="standard"):
         self.e=engine;self.seed=seed
+        assert lifetime_profile in ("standard","long_tail")
+        assert lifecycle or lifetime_profile=="standard"
+        self.lifetime_profile=lifetime_profile
+        self.delayed_allocations=0;self.long_allocations=0
         rng=np.random.default_rng(np.random.SeedSequence([seed,860201]))
         self.capacity={n:float(rng.choice([64.,96.,128.])) for n in engine.topo.monitored}
         self.cache={n:float(rng.uniform(.25,.45))*c for n,c in self.capacity.items()}
@@ -93,7 +107,9 @@ class MemoryPool:
             if token is not None and retained>0.:
                 self.sampled_retained[n].append((token,retained))
             # Competing legitimate long-lived buffers, independent of labels.
-            delay=float(self.delay_rng.uniform(15.,95.)) if self.delay_rng.random()<.005 else .25
+            delay=legitimate_delay(self.delay_rng,self.lifetime_profile)
+            self.delayed_allocations+=int(delay>.25)
+            self.long_allocations+=int(delay>=120.)
             self.e.at(self.e.now+delay,self.release,n,buffer,token)
         return True
     def release(self,n,buffer,token=None):
@@ -104,5 +120,9 @@ class MemoryPool:
     def metrics(self):
         out=dict(attempted=self.total_attempted,rejected=self.total_rejected,
             idealized_cleanups=self.recoveries,capacity_mib=self.capacity)
-        if self.ledger is not None:out["lifecycle"]=self.ledger.metrics()
+        if self.ledger is not None:
+            out["lifecycle"]=self.ledger.metrics()
+            out["lifetime_profile"]=self.lifetime_profile
+            out["delayed_allocations"]=self.delayed_allocations
+            out["long_allocations"]=self.long_allocations
         return out
