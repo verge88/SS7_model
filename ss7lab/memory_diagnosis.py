@@ -63,7 +63,7 @@ def decide(s,cut):
     state=np.where(a&f,3,np.where(a,2,np.where(f,1,np.where(p["any"],4,0))))
     return p,state,a
 
-def evaluate(root,out):
+def evaluate(root,out,arm=None):
     train,cols=P.load(root,TRAIN);cal,c=P.load(root,CAL);test,t=P.load(root,TEST)
     assert c==t==cols and len(cols)==347
     out.mkdir(parents=True,exist_ok=True)
@@ -72,13 +72,18 @@ def evaluate(root,out):
              decision_order=["neither","fault_only","attack_only","both","unknown"])
     pred=test[V2.META].copy();saved={}
     for name,features in (("without_memory",cols[:340]),("with_memory",cols)):
+        if arm is not None and name!=arm:continue
+        print("ARM",name,"FEATURES",len(features),flush=True)
         models={};cs={};ts={}
         for h in HEADS:
+            print("FIT",name,h,flush=True)
             model=V2.fit_any(train,features) if h=="any" else V3.fit_class(train,features,h) if h in V3.ATTACKS else P.fit(train,features,h)
             models[h]=model
             cs[h]=model.predict_proba(P.matrix(cal,features))[:,1]
             ts[h]=model.predict_proba(P.matrix(test,features))[:,1]
+        print("CALIBRATE",name,flush=True)
         cut,search=A.choose(cal,cs,{h:1. for h in HEADS},CAUSES)
+        print("EVALUATE",name,flush=True)
         cp,cd,_=decide(cs,cut);p,state,a=decide(ts,cut)
         z=dict(features=len(features),thresholds=cut,search=search,
             cal_constraints=A.report_constraints(cal,cp,CAUSES),
@@ -128,8 +133,9 @@ def evaluate(root,out):
 def main():
     p=argparse.ArgumentParser();p.add_argument("--seed",type=int)
     p.add_argument("--input",type=Path,default=Path("worlds"));p.add_argument("--out",type=Path,required=True)
+    p.add_argument("--arm",choices=("without_memory","with_memory"))
     a=p.parse_args()
-    if a.seed is None:evaluate(a.input,a.out)
+    if a.seed is None:evaluate(a.input,a.out,a.arm)
     else:
         assert a.seed in TRAIN+CAL+TEST
         generate(a.seed,a.out)

@@ -1,0 +1,65 @@
+name: SS7 V6 resume on frozen worlds
+on:
+  push:
+    branches: [study/ss7-memory-resume]
+    paths:
+      - 'ss7lab/memory_diagnosis.py'
+      - 'ss7lab/resume_v6.py'
+      - 'docs/memory-resume-source.json'
+      - '.github/workflows/memory-resume.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+jobs:
+  arms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [without_memory, with_memory]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47365192404
+          artifact-ids: '15854689924,15856496886,15855708679,15856870596,15857165221,15857096027,15855089088,15855184096,15856623139,15855993885'
+          merge-multiple: false
+          path: worlds
+      - run: python -u -m ss7lab.resume_v6 --mode run --arm ${{ matrix.arm }} --input worlds --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v6-resume-${{ matrix.arm }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
+  aggregate:
+    needs: arms
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v6-resume-*'
+          path: arms
+      - run: python -u -m ss7lab.resume_v6 --mode merge --input arms --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: memory-diagnosis-complete
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
