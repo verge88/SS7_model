@@ -50,7 +50,7 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False):
     assert not without_truthful or replay
     assert not exposure or replay
     assert not episode_exposure or replay
@@ -81,6 +81,14 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
     windows=int(hours*3600/DT);assert windows>=240
     eps=schedule(topo,rng,windows)
     if not attack:eps=[x for x in eps if x.kind not in CLASSES]
+    faults=[]
+    if technical_faults:
+        assert node_processing and processing_telemetry and not without_truthful
+        from .fault_scenarios import fault_schedule
+        faults=fault_schedule(topo,eps,windows,seed,Episode)
+    fault_active=defaultdict(list)
+    for x in faults:
+        for w in range(x.start,x.stop):fault_active[w].append(x)
     # Keep schedule and ground truth for matching only; suppress injection and
     # label in observation rows of the counterfactual branch.
     suppressed={x.id for x in eps if without_truthful and x.kind=="compromise" and x.mode=="truthful"}
@@ -115,6 +123,12 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         failed=set()
         for x in incidents:
             if x.kind=="link_failure":
+                p=min(topo.adj[x.node]);failed.update(((x.node,p),(p,x.node)))
+        for x in fault_active[w]:
+            if x.kind=="processor_fault":
+                # Identical physical mechanism to compromise, not a class-specific signature.
+                e.processor_stress[x.node]=max(e.processor_stress.get(x.node,0.),x.severity)
+            elif x.kind=="link_failure":
                 p=min(topo.adj[x.node]);failed.update(((x.node,p),(p,x.node)))
         e.failed=frozenset(failed)
         day=.65+.35*math.cos(2*math.pi*(w*DT/86400-.58))
@@ -195,10 +209,14 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
                 if topo.nodes[k[0]].role=="SP" and topo.nodes[k[1]].role=="STP" or topo.nodes[k[1]].role=="SP" and topo.nodes[k[0]].role=="STP":
                     bits=e.bits[k,"data"];hourly.append((w//120,k[0],k[1],(bits-prev_bits.get(k,0))/(cap*3600)));prev_bits[k]=bits
         if w>0:
+            fault_labels={x.node:x for x in fault_active[epoch]}
             for row in observe(h,epoch):
                 n=row["nid"];x=labels.get(n)
                 row.update(seed=seed,t=epoch,episode=x.id if x else -1,attack=x.kind if x else "normal",
                            mode=x.mode if x else "",severity=x.severity if x else 0.)
+                if technical_faults:
+                    fault=fault_labels.get(n)
+                    row.update(fault=fault.kind if fault else "none",fault_episode=fault.id if fault else -1)
                 rows.append(row)
                 if exposure:
                     exposure_rows.append((n,epoch,int(e.exposure.pop((epoch,n),0))))
@@ -228,6 +246,9 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
     if exposure:metrics["exposure_rows"]=exposure_rows
     if episode_exposure:metrics["episode_exposure_rows"]=episode_exposure_rows
     if link_observation:metrics["link_reports"]=(np.asarray(links,np.int32),np.asarray(link_rows,np.float32))
+    if technical_faults:
+        metrics["fault_episodes"]=[asdict(x) for x in faults]
+        for x in faults:assert (df.fault_episode==x.id).sum()==x.stop-x.start
     return df,eps,metrics
 
 def main():
