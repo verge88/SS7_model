@@ -19,7 +19,7 @@ FRACTIONS=(0.,.0001,.00025,.0005,.001,.002,.003,.004,.005,.006,.007,.008,.009,.0
 def bits(a):
     return int.from_bytes(np.packbits(np.asarray(a,dtype=bool),bitorder="little").tobytes(),"little")
 
-def constraints(d,causes):
+def constraints(d,causes,budget=BUDGET):
     HEADS=V3.ATTACKS+tuple(causes)+("any",)
     """Match V3 joint normal and union-attack budgets, plus individual
     fault-head negative strata used in V3's initial calibration.
@@ -28,7 +28,7 @@ def constraints(d,causes):
     res=[]
     def add(name,heads,ix):
         n=int(ix.sum())
-        if n:res.append((name,tuple(heads),ix,int(np.floor(BUDGET*n))))
+        if n:res.append((name,tuple(heads),ix,int(np.floor(budget*n))))
     for seed in sorted(d.seed.unique()):
         m=d.seed.eq(seed).to_numpy()
         add(f"{seed}:normal_all",HEADS,m&~a&~f)
@@ -38,11 +38,11 @@ def constraints(d,causes):
                 add(f"{seed}:{h}_negative_attack_{int(flag)}",(h,),m&~P.labels(d,h)&(a==flag))
     return res
 
-def report_constraints(d,p,causes):
+def report_constraints(d,p,causes,budget=BUDGET):
     return {name:dict(windows=int(ix.sum()),
                       false_alerts=int(np.logical_or.reduce([p[h][ix] for h in hs]).sum()),
                       limit=limit)
-            for name,hs,ix,limit in constraints(d,causes)}
+            for name,hs,ix,limit in constraints(d,causes,budget)}
 
 def episode_index(d,h):
     y=V3.target(d,h)
@@ -60,12 +60,13 @@ def utility(p,info):
     hit=end[p[end]&p[end-1]&p[end-2]]
     return .6*len(np.unique(ids[hit]))/total+.4*float(p[y].mean())
 
-def choose(d,scores,shared,causes):
+def choose(d,scores,shared,causes,budget=BUDGET):
     """Finite search over empirical per-channel cuts. Exact bitset union
     constraints, deterministic multi-start coordinate ascent. No test data.
     """
     HEADS=V3.ATTACKS+tuple(causes)+("any",)
-    rules=constraints(d,causes)
+    assert 0<=budget<=BUDGET
+    rules=constraints(d,causes,budget)
     hard=[(name,hs,bits(ix),limit) for name,hs,ix,limit in rules]
     normal=~V2.any_label(d);positive=bits(~normal);npos=int((~normal).sum())
     infos={h:episode_index(d,h) for h in HEADS if h!="any"}
@@ -126,7 +127,7 @@ def choose(d,scores,shared,causes):
             if bestobj is None or old>bestobj:best,bestobj=sel.copy(),old
     cuts={h:opts[h][best[h]][0] for h in HEADS}
     p={h:scores[h]>cuts[h] for h in HEADS}
-    checks=report_constraints(d,p,causes)
+    checks=report_constraints(d,p,causes,budget)
     assert all(v["false_alerts"]<=v["limit"] for v in checks.values())
     return cuts,dict(objective=list(bestobj),candidate_counts={h:len(opts[h]) for h in HEADS},trace=trace,constraints=checks)
 

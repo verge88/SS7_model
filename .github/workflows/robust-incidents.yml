@@ -1,0 +1,191 @@
+name: SS7 robust mixed-lifetime incident diagnosis v12
+on:
+  push:
+    branches: [study/ss7-robust-incidents]
+    paths:
+      - 'ss7lab/robust_incidents.py'
+      - 'ss7lab/incident_allocation.py'
+      - 'tests/test_robust_incidents.py'
+      - '.github/workflows/robust-incidents.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_robust_incidents.py -v
+      - run: python -m unittest discover -s tests -p test_lifetime_stress.py -v
+      - run: python -m unittest discover -s tests -p test_incident_allocation.py -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {split: train, seed: 92001, condition: standard}
+          - {split: train, seed: 92002, condition: standard}
+          - {split: train, seed: 92003, condition: standard}
+          - {split: train, seed: 92004, condition: long_tail}
+          - {split: train, seed: 92005, condition: long_tail}
+          - {split: train, seed: 92006, condition: long_tail}
+          - {split: cal, seed: 92101, condition: standard}
+          - {split: cal, seed: 92102, condition: standard}
+          - {split: cal, seed: 92103, condition: standard}
+          - {split: cal, seed: 92104, condition: long_tail}
+          - {split: cal, seed: 92105, condition: long_tail}
+          - {split: cal, seed: 92106, condition: long_tail}
+          - {split: test, seed: 92201, condition: standard}
+          - {split: test, seed: 92201, condition: long_tail}
+          - {split: test, seed: 92202, condition: standard}
+          - {split: test, seed: 92202, condition: long_tail}
+          - {split: test, seed: 92203, condition: standard}
+          - {split: test, seed: 92203, condition: long_tail}
+          - {split: test, seed: 92204, condition: standard}
+          - {split: test, seed: 92204, condition: long_tail}
+          - {split: test, seed: 92205, condition: standard}
+          - {split: test, seed: 92205, condition: long_tail}
+          - {split: test, seed: 92206, condition: standard}
+          - {split: test, seed: 92206, condition: long_tail}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.robust_incidents --mode world --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --out world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v12-${{ matrix.split }}-${{ matrix.condition }}-${{ matrix.seed }}
+          path: world/
+          if-no-files-found: error
+          retention-days: 90
+  calibrate:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v12-train-*'
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v12-cal-*'
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47374831858
+          artifact-ids: '15863566463'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47386761892
+          artifact-ids: '15867733052'
+          merge-multiple: true
+          path: memory
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - run: python -u -m ss7lab.robust_incidents --mode train --input worlds --model frozen --memory memory --evidence evidence --out calibration
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v12-calibration
+          path: calibration/
+          if-no-files-found: error
+          retention-days: 90
+  evaluate:
+    needs: calibrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        condition: [standard, long_tail]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: v12-test-${{ matrix.condition }}-*
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          name: v12-calibration
+          path: calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47374831858
+          artifact-ids: '15863566463'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47386761892
+          artifact-ids: '15867733052'
+          merge-multiple: true
+          path: memory
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - run: python -u -m ss7lab.robust_incidents --mode evaluate --condition ${{ matrix.condition }} --input worlds --model frozen --memory memory --evidence evidence --calibration calibration --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v12-result-${{ matrix.condition }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v12-result-*'
+          path: conditions
+      - run: python -u -m ss7lab.robust_incidents --mode aggregate --input conditions --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: robust-incident-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
