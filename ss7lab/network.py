@@ -71,6 +71,7 @@ class Engine:
         # Optional defensive surrogate for node-local processing degradation.
         # Disabled by default so historical experiments remain reproducible.
         self.processor_stress={};self.processor_free=defaultdict(float)
+        self.worker_blocked={}
         # Audit only: never included in the observed KIE or model inputs.
         self.audit=defaultdict(Counter)
         self.exposure_enabled=False;self.exposure=Counter()
@@ -84,6 +85,9 @@ class Engine:
         self.now=until
     def count(self,n,key,v):
         self.stats[int(self.now//DT),n][key]+=v
+    def worker_available(self,node):
+        span=self.worker_blocked.get(node)
+        return span is None or not (span[0]<=self.now<span[1])
     def send(self,a,b,op,count,size,done,kind="data",choice=0,audit=None,stage=None):
         path=self.topo.path(a,b,self.failed,choice)
         if not path:
@@ -92,6 +96,9 @@ class Engine:
     def _hop(self,path,i,op,count,size,done,kind,audit=None,stage=None):
         if i==len(path)-1:done(True);return
         u,v=path[i:i+2];k=(u,v);cap,prop=self.topo.links[k]
+        if kind=="data" and not self.worker_available(u):
+            self.drops[kind]+=count;self.count(u,("drop",),count)
+            done(False);return
         # Batch serialization; one outcome per batch, explicitly an approximation.
         service=size*count*8/cap
         # A compromised node may consume additional local processing time before
@@ -128,6 +135,9 @@ class Engine:
         self.at(start+service+prop,self._arrival,path,i,op,count,size,done,kind,0,audit,stage)
     def _arrival(self,path,i,op,count,size,done,kind,retry,audit=None,stage=None):
         u,v=path[i:i+2];k=(u,v);cap,prop=self.topo.links[k]
+        if kind=="data" and not self.worker_available(v):
+            self.drops[kind]+=count;self.count(v,("drop",),count)
+            done(False);return
         if k in self.failed or self.rng.random()<.001:
             if retry==0 and k not in self.failed:
                 start=max(self.now,self.free[k]);dur=size*count*8/cap

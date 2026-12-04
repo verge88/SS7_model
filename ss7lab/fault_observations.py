@@ -8,11 +8,12 @@ from .network import DT
 from .monitor import measured
 
 class HealthObserver:
-    def __init__(self,engine,seed):
+    def __init__(self,engine,seed,worker_watchdog=False):
         self.e=engine;self.seed=seed
         self.links=sorted(engine.topo.links)
         self.records=defaultdict(list)
         self.edge_rows=[];self.current={}
+        self.worker_watchdog=worker_watchdog;self.worker_records=defaultdict(list)
     def schedule(self,epoch):
         # Independent missing-observation stream, not tied to incident labels.
         rng=np.random.default_rng(np.random.SeedSequence([self.seed,820101,epoch]))
@@ -20,6 +21,15 @@ class HealthObserver:
             if rng.random()<.02:continue
             for offset in (2.,12.,22.):
                 self.e.at(epoch*DT+offset,self.send,epoch,u,v)
+        if self.worker_watchdog:
+            for n in self.e.topo.monitored:
+                r=np.random.default_rng(np.random.SeedSequence([self.seed,850102,epoch,n]))
+                for offset in (3.,13.,23.):
+                    if r.random()>=.05:self.e.at(epoch*DT+offset,self.worker_probe,epoch,n)
+    def worker_probe(self,epoch,node):
+        # Local watchdog transaction through the very same availability gate
+        # used by data forwarding. Management agent remains separate.
+        self.worker_records[epoch,node].append(int(self.e.worker_available(node)))
     def send(self,epoch,u,v):
         start=self.e.now
         rec=[0,np.nan]
@@ -70,6 +80,10 @@ class HealthObserver:
             d["health_proc_messages"]=np.log1p(messages) if valid else np.nan
             d["health_proc_busy_per_message"]=c["proc","busy_us"]/messages if valid and messages else np.nan
             d["health_proc_queue_per_message"]=c["proc","queue_us"]/messages if valid and messages else np.nan
+            if self.worker_watchdog:
+                samples=self.worker_records.pop((epoch,n),[])
+                d["health_worker_coverage"]=len(samples)/3.
+                d["health_worker_success"]=float(np.mean(samples)) if samples else np.nan
             self.current[n]=d
     def features(self,node):
         return self.current[node].copy()

@@ -1,0 +1,69 @@
+name: SS7 worker availability diagnosis v5
+on:
+  push:
+    branches: [study/ss7-fault-diagnosis]
+    paths:
+      - 'ss7lab/worker_*.py'
+      - 'ss7lab/incident_allocation.py'
+      - 'tests/test_worker_diagnosis.py'
+      - '.github/workflows/worker-diagnosis.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_worker_diagnosis.py -v
+      - run: python -m unittest discover -s tests -p 'test_fault*.py' -v
+      - run: python -m unittest discover -s tests -p test_model.py -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [85001,85002,85003,85004,85101,85102,85201,85202,85203,85204]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m ss7lab.worker_diagnosis --seed ${{ matrix.seed }} --out world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: "${{ matrix.seed }}"
+          path: world/
+          if-no-files-found: error
+          retention-days: 90
+  evaluate:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          path: worlds
+      - run: python -m ss7lab.worker_diagnosis --input worlds --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-diagnosis-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
