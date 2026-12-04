@@ -1,0 +1,118 @@
+name: SS7 constrained channel calibration v4
+on:
+  push:
+    branches: [study/ss7-fault-diagnosis]
+    paths:
+      - 'ss7lab/incident_calibration.py'
+      - 'tests/test_incident_calibration.py'
+      - '.github/workflows/incident-calibration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_incident_calibration.py -v
+      - run: python -m unittest discover -s tests -p test_incident_diagnosis.py -v
+  calibrate:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47359074177
+          artifact-ids: '15854911131'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47359074177
+          artifact-ids: '15852973857'
+          merge-multiple: true
+          path: cal/83101
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47359074177
+          artifact-ids: '15852349998'
+          merge-multiple: true
+          path: cal/83102
+      - run: python -m ss7lab.incident_calibration --mode calibrate --input cal --model frozen/models.joblib --out calibration
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v4-frozen-calibration
+          path: calibration/
+          if-no-files-found: error
+          retention-days: 90
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [84201,84202,84203,84204]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m ss7lab.incident_calibration --mode world --seed ${{ matrix.seed }} --out world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: "${{ matrix.seed }}"
+          path: world/
+          if-no-files-found: error
+          retention-days: 90
+  evaluate:
+    needs: [worlds,calibrate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '842*'
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          name: v4-frozen-calibration
+          path: calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47359074177
+          artifact-ids: '15854911131'
+          merge-multiple: true
+          path: frozen
+      - run: python -m ss7lab.incident_calibration --mode evaluate --input worlds --model frozen/models.joblib --calibration calibration/calibration.json --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v4-calibration-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
