@@ -21,7 +21,7 @@ class Episode:
     severity:float
     mode:str=""
 
-def schedule(topo,rng,windows):
+def schedule(topo,rng,windows,placement_fallback=None):
     eps=[];occupied=defaultdict(list)
     def place(kind,n,severity,mode=""):
         length=int(rng.integers(25,65))
@@ -29,6 +29,22 @@ def schedule(topo,rng,windows):
             s=int(rng.integers(80,windows-length-5))
             if all(s+length+2<=a or s>=b+2 for a,b in occupied[n]):
                 occupied[n].append((s,s+length));eps.append(Episode(len(eps),kind,n,s,s+length,severity,mode));return
+        # Opt-in only: exhaust legal slots on the same role before failing.
+        # Keep duration, severity, kind and reporting mode unchanged.
+        if placement_fallback is not None:
+            options=[]
+            for candidate in sorted(topo.monitored):
+                if topo.nodes[candidate].role!=topo.nodes[n].role:continue
+                for start in range(80,windows-length-5):
+                    if all(start+length+2<=a or start>=b+2 for a,b in occupied[candidate]):
+                        options.append((candidate,start))
+            if options:
+                target,s=options[int(rng.integers(len(options)))]
+                placement_fallback.append(dict(episode=len(eps),kind=kind,
+                    original_node=n,chosen_node=target,start=s,length=length))
+                occupied[target].append((s,s+length))
+                eps.append(Episode(len(eps),kind,target,s,s+length,severity,mode))
+                return
         raise RuntimeError("episode placement")
     for kind in CLASSES[:-1]:
         for _ in range(8):
@@ -79,7 +95,8 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
     rng=np.random.default_rng(seed+200000);traffic=np.random.default_rng(seed+300000)
     reports=np.random.default_rng(seed+400000)
     windows=int(hours*3600/DT);assert windows>=240
-    eps=schedule(topo,rng,windows)
+    placements=[] if technical_faults else None
+    eps=schedule(topo,rng,windows,placement_fallback=placements)
     if not attack:eps=[x for x in eps if x.kind not in CLASSES]
     faults=[]
     if technical_faults:
@@ -248,6 +265,7 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
     if link_observation:metrics["link_reports"]=(np.asarray(links,np.int32),np.asarray(link_rows,np.float32))
     if technical_faults:
         metrics["fault_episodes"]=[asdict(x) for x in faults]
+        metrics["placement_fallbacks"]=placements
         for x in faults:assert (df.fault_episode==x.id).sum()==x.stop-x.start
     return df,eps,metrics
 

@@ -17,3 +17,14 @@ errors and three consecutive same-head episode detection without cooldown.
 This is a pilot with reduced features and aggregate attack head, not the
 published Hybrid HGB-KIE. No measured memory/process/restart telemetry yet.
 No real SS7 payloads or operational infrastructure. All results synthetic.
+
+## Pilot correction after run 47317554474
+CAL seed 81101 exhausted the original random episode placement. The opt-in
+scheduler now searches all legal positions on nodes of the same role after
+1000 unsuccessful attempts. All eight seeds and original class counts are
+retained; no test-driven seed replacement. Fallbacks are recorded in transport
+metadata. Regression tests cover all eight worlds and original schedule equality
+where feasible. Predictions now retain raw scores and class-conditioned counts.
+No thresholds or HGB hyperparameters changed. Overlap uses max of the two
+processor stresses, so it is a deliberately confounded label case, not evidence
+of additional physical degradation from two simultaneous independent causes.

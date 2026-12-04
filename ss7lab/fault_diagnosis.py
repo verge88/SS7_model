@@ -124,14 +124,15 @@ def evaluate(root,out):
     assert c==t==cols
     out.mkdir(parents=True,exist_ok=True)
     res={"splits":dict(train=TRAIN,cal=CAL,test=TEST),"features":len(cols),"heads":{}}
-    models={};pred={}
+    models={};pred={};raw_scores={}
+    res["world_rows"]={str(int(k)):int(v) for k,v in pd.concat([train,cal,test]).groupby("seed").size().items()}
     for name in ("attack_only_baseline",)+HEADS:
         baseline=name=="attack_only_baseline";head="attack" if baseline else name
         m=fit(train,cols,head,baseline)
         cs=m.predict_proba(matrix(cal,cols))[:,1]
         th=threshold(cal,cs,head,baseline)
         ts=m.predict_proba(matrix(test,cols))[:,1]
-        y=labels(test,head);p=ts>th;pred[name]=p
+        y=labels(test,head);p=ts>th;pred[name]=p;raw_scores[name]=ts
         ep=episode_detection(test,p,head)
         strata={}
         for a in (False,True):
@@ -140,14 +141,25 @@ def evaluate(root,out):
                 strata[f"attack={int(a)},fault={int(f)}"]=confusion(y[ix],p[ix])
         res["heads"][name]=dict(threshold=th,calibration=confusion(labels(cal,head),cs>th),
             test=confusion(y,p),strata=strata,episodes=len(ep),detected=sum(x["detected"] for x in ep))
+        # Report class-conditioned performance, not just aggregate attack recall.
+        details={}
+        for key in ("attack","fault"):
+            details[key]={}
+            for kind in sorted(test[key].unique()):
+                ix=test[key].eq(kind).to_numpy()
+                details[key][str(kind)]=confusion(y[ix],p[ix])
+        res["heads"][name]["by_incident"]=details
         pd.DataFrame(ep).to_csv(out/(name+"_episodes.csv"),index=False)
         models[name]=(m,th)
     a=pred["attack"];f=pred["link_failure"]|pred["processor_fault"]
     true_a=test.attack.ne("normal").to_numpy();true_f=test.fault.ne("none").to_numpy()
     res["joint_confusion"]=pd.crosstab(2*true_a.astype(int)+true_f,2*a.astype(int)+f).reindex(index=range(4),columns=range(4),fill_value=0).to_numpy().tolist()
     res["joint_order"]=["neither","fault_only","attack_only","both"]
-    for k,p in pred.items():test[k+"_alarm"]=p
-    test[["seed","nid","t","attack","episode","fault","fault_episode"]+[k+"_alarm" for k in pred]].to_csv(out/"predictions.csv",index=False)
+    for k,p in pred.items():
+        test[k+"_alarm"]=p
+        test[k+"_score"]=raw_scores[k]
+    test[["seed","nid","t","attack","episode","fault","fault_episode"]+
+         [k+s for k in pred for s in ("_alarm","_score")]].to_csv(out/"predictions.csv",index=False)
     joblib.dump(dict(columns=cols,models=models),out/"models.joblib",compress=2)
     (out/"summary.json").write_text(json.dumps(res,indent=2))
     print(json.dumps(res,indent=2),flush=True)
