@@ -1,0 +1,83 @@
+name: SS7 independent link evidence v13
+on:
+  push:
+    branches: [study/ss7-link-evidence]
+    paths:
+      - 'ss7lab/link_evidence.py'
+      - 'tests/test_link_evidence.py'
+      - '.github/workflows/link-evidence.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_link_evidence.py -v
+      - run: python -m unittest discover -s tests -p test_fault_health.py -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [93201,93202,93203,93204,93205,93206]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.link_evidence --mode world --seed ${{ matrix.seed }} --out world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: "${{ matrix.seed }}"
+          path: world/
+          if-no-files-found: error
+          retention-days: 90
+  evaluate:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '932*'
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47393128882
+          artifact-ids: '15875710525'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - run: python -u -m ss7lab.link_evidence --mode evaluate --input worlds --model frozen --evidence evidence --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: link-evidence-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90

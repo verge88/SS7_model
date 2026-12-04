@@ -56,7 +56,7 @@ def health_features(d,edges):
     assert len(h)==38,len(h)
     return d,h
 
-def generate(seed,out,profile_name=None,memory_lifecycle=False,memory_lifetime_profile="standard"):
+def generate(seed,out,profile_name=None,memory_lifecycle=False,memory_lifetime_profile="standard",save_edges=False):
     profile_name=profile(seed) if profile_name is None else profile_name
     raw,_,m=simulate(seed,hours=6,profile=profile_name,replay=True,node_processing=True,
         processing_telemetry=True,benign_processor_noise=True,technical_faults=True,
@@ -91,6 +91,7 @@ def generate(seed,out,profile_name=None,memory_lifecycle=False,memory_lifetime_p
     feature=pd.DataFrame(P.matrix(d,cols),columns=cols,index=d.index)
     pd.concat([d[META],feature],axis=1).to_pickle(out/"data.pkl")
     (out/"columns.json").write_text(json.dumps(cols))
+    if save_edges:edges.to_csv(out/"edges.csv",index=False)
     (out/"transport.json").write_text(json.dumps(m,indent=2))
     print("WORLD",seed,profile_name,len(d),len(full),len(h),flush=True)
 
