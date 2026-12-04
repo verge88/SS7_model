@@ -66,7 +66,7 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False,independent_health=False):
     assert not without_truthful or replay
     assert not exposure or replay
     assert not episode_exposure or replay
@@ -103,6 +103,11 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         assert node_processing and processing_telemetry and not without_truthful
         from .fault_scenarios import fault_schedule
         faults=fault_schedule(topo,eps,windows,seed,Episode)
+    observer=None
+    if independent_health:
+        assert technical_faults
+        from .fault_observations import HealthObserver
+        observer=HealthObserver(e,seed)
     fault_active=defaultdict(list)
     for x in faults:
         for w in range(x.start,x.stop):fault_active[w].append(x)
@@ -197,10 +202,13 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
             submit(w,a,b,op,num,choice,sr,(x.id,x.node) if replay else None)
 
     for w in range(windows+1):
-        if w<windows:workload(w)
+        if w<windows:
+            workload(w)
+            if observer is not None:observer.schedule(w)
         if w>0:
             epoch=w-1;labels={x.node:x for x in active[epoch] if x.kind in CLASSES and x.id not in suppressed}
             claimed={}
+            if observer is not None:observer.close(epoch,fault_active[epoch])
             for n in topo.monitored:
                 c=measured(e.stats[epoch,n],np.random.default_rng(np.random.SeedSequence([seed,600,epoch,n])))
                 if context:
@@ -234,6 +242,7 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
                 if technical_faults:
                     fault=fault_labels.get(n)
                     row.update(fault=fault.kind if fault else "none",fault_episode=fault.id if fault else -1)
+                if observer is not None:row.update(observer.features(n))
                 rows.append(row)
                 if exposure:
                     exposure_rows.append((n,epoch,int(e.exposure.pop((epoch,n),0))))
@@ -267,6 +276,11 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         metrics["fault_episodes"]=[asdict(x) for x in faults]
         metrics["placement_fallbacks"]=placements
         for x in faults:assert (df.fault_episode==x.id).sum()==x.stop-x.start
+    if observer is not None:
+        metrics["health_edges"]=observer.edge_rows
+        metrics["probe_wire_bytes"]=sum(v for (k,c),v in e.bits.items() if c=="probe")/8
+        metrics["probe_max_util"]=max((e.bits[k,"probe"]/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0)
+        metrics["max_total_util_including_probes"]=max((sum(e.bits[k,c] for c in ("kie","data","probe"))/(cap*(windows+1)*DT) for k,(cap,p) in topo.links.items()),default=0)
     return df,eps,metrics
 
 def main():

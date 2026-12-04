@@ -1,0 +1,75 @@
+"""Synthetic external observer. Features derive only from observed outcomes.
+The independent management plane and access to process counters are assumptions,
+not a hardware attestation or implemented operator protocol.
+"""
+from collections import defaultdict,Counter
+import numpy as np
+from .network import DT
+from .monitor import measured
+
+class HealthObserver:
+    def __init__(self,engine,seed):
+        self.e=engine;self.seed=seed
+        self.links=sorted(engine.topo.links)
+        self.records=defaultdict(list)
+        self.edge_rows=[];self.current={}
+    def schedule(self,epoch):
+        # Independent missing-observation stream, not tied to incident labels.
+        rng=np.random.default_rng(np.random.SeedSequence([self.seed,820101,epoch]))
+        for u,v in self.links:
+            if rng.random()<.02:continue
+            for offset in (2.,12.,22.):
+                self.e.at(epoch*DT+offset,self.send,epoch,u,v)
+    def send(self,epoch,u,v):
+        start=self.e.now
+        rec=[0,np.nan]
+        self.records[epoch,u,v].append(rec)
+        def done(ok):
+            if ok and self.e.now<(epoch+1)*DT:
+                rec[:]=[1,(self.e.now-start)*1000]
+        # Direct one-hop reachability, not an end-to-end reroutable KIE.
+        # Uses actual simulated FIFO transport, link losses and bounded retry.
+        self.e._hop((u,v),0,"probe",1,64,done,"probe")
+    def close(self,epoch,faults):
+        e=self.e
+        # Evaluation-only edge labels; never used in feature construction.
+        failed=set()
+        for x in faults:
+            if x.kind=="link_failure":
+                p=min(e.topo.adj[x.node]);failed.add(tuple(sorted((x.node,p))))
+        outcomes={}
+        for u,v in self.links:
+            r=self.records.pop((epoch,u,v),[])
+            outcomes[u,v]=(len(r),sum(x[0] for x in r),
+                max((x[1] for x in r if x[0]),default=np.nan))
+        for u,v in self.links:
+            if u>=v:continue
+            a,b=outcomes[u,v],outcomes[v,u]
+            available=a[0]>=2 and b[0]>=2
+            alarm=available and a[1]==0 and b[1]==0
+            self.edge_rows.append(dict(t=epoch,u=u,v=v,sent_uv=a[0],ok_uv=a[1],
+                sent_vu=b[0],ok_vu=b[1],available=int(available),alarm=int(alarm),
+                failed=int((u,v) in failed)))
+        self.current={}
+        for n in e.topo.monitored:
+            rr=[outcomes[k] for k in self.links if n in k]
+            avail=[r for r in rr if r[0]]
+            rtt=[r[2] for r in avail if r[1]]
+            d=dict(health_probe_coverage=len(avail)/max(len(rr),1),
+                health_probe_min_success=min((r[1]/r[0] for r in avail),default=np.nan),
+                health_probe_failed_fraction=(sum(r[1]==0 for r in avail)/len(avail) if avail else np.nan),
+                health_probe_max_rtt=max(rtt,default=np.nan))
+            rng=np.random.default_rng(np.random.SeedSequence([self.seed,820102,epoch,n]))
+            valid=rng.random()>=.05
+            d["health_proc_valid"]=int(valid)
+            # External agent sees noisy generic busy/message/queue counters,
+            # before report masking; never reads processor_stress or fault type.
+            c=measured(Counter({k:v for k,v in e.stats[epoch,n].items()
+                                if k[0]=="proc"}),rng,miss=.015,extra=.007) if valid else Counter()
+            messages=c["proc","messages"]
+            d["health_proc_messages"]=np.log1p(messages) if valid else np.nan
+            d["health_proc_busy_per_message"]=c["proc","busy_us"]/messages if valid and messages else np.nan
+            d["health_proc_queue_per_message"]=c["proc","queue_us"]/messages if valid and messages else np.nan
+            self.current[n]=d
+    def features(self,node):
+        return self.current[node].copy()
