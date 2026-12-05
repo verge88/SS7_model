@@ -1,0 +1,229 @@
+name: SS7 causal temporal score fusion v23
+on:
+  push:
+    branches: [study/ss7-temporal-fusion]
+    paths:
+      - 'ss7lab/temporal_fusion.py'
+      - 'tests/test_temporal_fusion.py'
+      - '.github/workflows/temporal-fusion.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_temporal_fusion.py -v
+      - run: python -m unittest discover -s tests -p test_operational_validation.py -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include:
+          - {split: train, seed: 111001, condition: control}
+          - {split: train, seed: 111002, condition: control}
+          - {split: train, seed: 111003, condition: control}
+          - {split: train, seed: 111004, condition: control}
+          - {split: train, seed: 111005, condition: control}
+          - {split: train, seed: 111006, condition: control}
+          - {split: train, seed: 111007, condition: combined}
+          - {split: train, seed: 111008, condition: combined}
+          - {split: train, seed: 111009, condition: combined}
+          - {split: train, seed: 111010, condition: combined}
+          - {split: train, seed: 111011, condition: combined}
+          - {split: train, seed: 111012, condition: combined}
+          - {split: cal, seed: 111101, condition: control}
+          - {split: cal, seed: 111102, condition: control}
+          - {split: cal, seed: 111103, condition: control}
+          - {split: cal, seed: 111104, condition: control}
+          - {split: cal, seed: 111105, condition: control}
+          - {split: cal, seed: 111106, condition: control}
+          - {split: cal, seed: 111107, condition: combined}
+          - {split: cal, seed: 111108, condition: combined}
+          - {split: cal, seed: 111109, condition: combined}
+          - {split: cal, seed: 111110, condition: combined}
+          - {split: cal, seed: 111111, condition: combined}
+          - {split: cal, seed: 111112, condition: combined}
+          - {split: test, seed: 111201, condition: control}
+          - {split: test, seed: 111201, condition: combined}
+          - {split: test, seed: 111202, condition: control}
+          - {split: test, seed: 111202, condition: combined}
+          - {split: test, seed: 111203, condition: control}
+          - {split: test, seed: 111203, condition: combined}
+          - {split: test, seed: 111204, condition: control}
+          - {split: test, seed: 111204, condition: combined}
+          - {split: test, seed: 111205, condition: control}
+          - {split: test, seed: 111205, condition: combined}
+          - {split: test, seed: 111206, condition: control}
+          - {split: test, seed: 111206, condition: combined}
+          - {split: test, seed: 111207, condition: control}
+          - {split: test, seed: 111207, condition: combined}
+          - {split: test, seed: 111208, condition: control}
+          - {split: test, seed: 111208, condition: combined}
+          - {split: test, seed: 111209, condition: control}
+          - {split: test, seed: 111209, condition: combined}
+          - {split: test, seed: 111210, condition: control}
+          - {split: test, seed: 111210, condition: combined}
+          - {split: test, seed: 111211, condition: control}
+          - {split: test, seed: 111211, condition: combined}
+          - {split: test, seed: 111212, condition: control}
+          - {split: test, seed: 111212, condition: combined}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47393128882
+          artifact-ids: '15875710525'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47501590803
+          artifact-ids: '15924308967'
+          merge-multiple: true
+          path: previous
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47504997955
+          artifact-ids: '15926760678'
+          merge-multiple: true
+          path: calibration
+      - run: python -u -m ss7lab.temporal_fusion --mode world --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --out world
+      - run: python -u -m ss7lab.temporal_fusion --mode prepare --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --input world --model frozen --evidence evidence --previous previous --calibration calibration --out prepared
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v23-${{ matrix.split }}-${{ matrix.seed }}-${{ matrix.condition }}
+          path: prepared/
+          if-no-files-found: error
+          retention-days: 90
+  fit:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v23-train-*'
+          path: worlds
+      - run: python -u -m ss7lab.temporal_fusion --mode fit --input worlds --out model
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v23-model
+          path: model/
+          if-no-files-found: error
+          retention-days: 90
+  calibrate:
+    needs: fit
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: v23-model
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v23-cal-*'
+          path: worlds
+      - run: python -u -m ss7lab.temporal_fusion --mode calibrate --input worlds --model model --out calibration
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v23-calibration
+          path: calibration/
+          if-no-files-found: error
+          retention-days: 90
+  evaluate:
+    needs: calibrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        seed: [111201,111202,111203,111204,111205,111206,111207,111208,111209,111210,111211,111212]
+        condition: [control, combined]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: v23-model
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          name: v23-calibration
+          path: calibration
+      - uses: actions/download-artifact@v4
+        with:
+          name: v23-test-${{ matrix.seed }}-${{ matrix.condition }}
+          path: world
+      - run: python -u -m ss7lab.temporal_fusion --mode evaluate --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --input world --model model --calibration calibration --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v23-result-${{ matrix.seed }}-${{ matrix.condition }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v23-result-*'
+          path: worlds
+      - run: python -u -m ss7lab.temporal_fusion --mode aggregate --input worlds --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: temporal-fusion-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
