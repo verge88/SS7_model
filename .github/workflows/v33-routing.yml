@@ -1,0 +1,384 @@
+name: SS7 V33 branch-selective residual cascade
+on:
+  push:
+    branches: [study/ss7-v33-selective-routing]
+    paths:
+      - 'docs/v33-routing.md'
+      - 'ss7lab/v33_routing.py'
+      - 'tests/test_v33_routing.py'
+      - '.github/workflows/v33-routing.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p 'test_v33_routing.py' -v
+      - run: python -m unittest discover -s tests -p test_operational_validation.py -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include:
+          - {split: cal, seed: 121101, condition: control}
+          - {split: cal, seed: 121102, condition: control}
+          - {split: cal, seed: 121103, condition: control}
+          - {split: cal, seed: 121104, condition: control}
+          - {split: cal, seed: 121105, condition: control}
+          - {split: cal, seed: 121106, condition: control}
+          - {split: cal, seed: 121107, condition: control}
+          - {split: cal, seed: 121108, condition: control}
+          - {split: cal, seed: 121109, condition: control}
+          - {split: cal, seed: 121110, condition: control}
+          - {split: cal, seed: 121111, condition: control}
+          - {split: cal, seed: 121112, condition: control}
+          - {split: cal, seed: 121113, condition: combined}
+          - {split: cal, seed: 121114, condition: combined}
+          - {split: cal, seed: 121115, condition: combined}
+          - {split: cal, seed: 121116, condition: combined}
+          - {split: cal, seed: 121117, condition: combined}
+          - {split: cal, seed: 121118, condition: combined}
+          - {split: cal, seed: 121119, condition: combined}
+          - {split: cal, seed: 121120, condition: combined}
+          - {split: cal, seed: 121121, condition: combined}
+          - {split: cal, seed: 121122, condition: combined}
+          - {split: cal, seed: 121123, condition: combined}
+          - {split: cal, seed: 121124, condition: combined}
+          - {split: test, seed: 121201, condition: control}
+          - {split: test, seed: 121201, condition: combined}
+          - {split: test, seed: 121202, condition: control}
+          - {split: test, seed: 121202, condition: combined}
+          - {split: test, seed: 121203, condition: control}
+          - {split: test, seed: 121203, condition: combined}
+          - {split: test, seed: 121204, condition: control}
+          - {split: test, seed: 121204, condition: combined}
+          - {split: test, seed: 121205, condition: control}
+          - {split: test, seed: 121205, condition: combined}
+          - {split: test, seed: 121206, condition: control}
+          - {split: test, seed: 121206, condition: combined}
+          - {split: test, seed: 121207, condition: control}
+          - {split: test, seed: 121207, condition: combined}
+          - {split: test, seed: 121208, condition: control}
+          - {split: test, seed: 121208, condition: combined}
+          - {split: test, seed: 121209, condition: control}
+          - {split: test, seed: 121209, condition: combined}
+          - {split: test, seed: 121210, condition: control}
+          - {split: test, seed: 121210, condition: combined}
+          - {split: test, seed: 121211, condition: control}
+          - {split: test, seed: 121211, condition: combined}
+          - {split: test, seed: 121212, condition: control}
+          - {split: test, seed: 121212, condition: combined}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47393128882
+          artifact-ids: '15875710525'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47501590803
+          artifact-ids: '15924308967'
+          merge-multiple: true
+          path: previous
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47504997955
+          artifact-ids: '15926760678'
+          merge-multiple: true
+          path: calibration
+      - run: python -u -m ss7lab.v33_routing --mode world --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --out world
+      - run: python -u -m ss7lab.v33_routing --mode prepare --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --input world --model frozen --evidence evidence --previous previous --calibration calibration --out prepared
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v33-${{ matrix.split }}-${{ matrix.seed }}-${{ matrix.condition }}
+          path: prepared/
+          if-no-files-found: error
+          retention-days: 90
+  fit:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        capacity: [90, 180]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47544751325
+          pattern: 'v32-cal-*'
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47530021387
+          artifact-ids: '15937460394'
+          merge-multiple: true
+          path: flatref/v29
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47539399994
+          pattern: 'v31-model-*'
+          path: flatref
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47544751325
+          pattern: 'v32-model-*'
+          path: flatref/v32
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47544751325
+          artifact-ids: '15943991202'
+          merge-multiple: true
+          path: flatref/v32-calibration
+      - run: python -u -m ss7lab.v33_routing --mode fit --input worlds --out hierarchy --capacity ${{ matrix.capacity }} --flatref flatref
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v33-model-${{ matrix.capacity }}
+          path: hierarchy/
+          if-no-files-found: error
+          retention-days: 90
+  calibrate:
+    needs: [worlds, fit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47519734383
+          artifact-ids: '15933438038'
+          merge-multiple: true
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v33-cal-*'
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929314911'
+          merge-multiple: true
+          path: reference
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929601682'
+          merge-multiple: true
+          path: reference-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47523460236
+          artifact-ids: '15934878263'
+          merge-multiple: true
+          path: previous-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v33-model-*'
+          path: hierarchy
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47526482509
+          artifact-ids: '15935798586'
+          merge-multiple: true
+          path: v28-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47530021387
+          artifact-ids: '15937460394'
+          merge-multiple: true
+          path: flatref/v29
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47539399994
+          pattern: 'v31-model-*'
+          path: flatref
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47544751325
+          pattern: 'v32-model-*'
+          path: flatref/v32
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47544751325
+          artifact-ids: '15943991202'
+          merge-multiple: true
+          path: flatref/v32-calibration
+      - run: python -u -m ss7lab.v33_routing --mode calibrate --input worlds --model model --out calibration --reference reference --reference-calibration reference-calibration --previous-calibration previous-calibration --hierarchy hierarchy --v28-calibration v28-calibration --flatref flatref
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v33-calibration
+          path: calibration/
+          if-no-files-found: error
+          retention-days: 90
+  evaluate:
+    needs: calibrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        seed: [121201,121202,121203,121204,121205,121206,121207,121208,121209,121210,121211,121212]
+        condition: [control, combined]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47519734383
+          artifact-ids: '15933438038'
+          merge-multiple: true
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          name: v33-calibration
+          path: calibration
+      - uses: actions/download-artifact@v4
+        with:
+          name: v33-test-${{ matrix.seed }}-${{ matrix.condition }}
+          path: world
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929314911'
+          merge-multiple: true
+          path: reference
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929601682'
+          merge-multiple: true
+          path: reference-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47523460236
+          artifact-ids: '15934878263'
+          merge-multiple: true
+          path: previous-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v33-model-*'
+          path: hierarchy
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47526482509
+          artifact-ids: '15935798586'
+          merge-multiple: true
+          path: v28-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47530021387
+          artifact-ids: '15937460394'
+          merge-multiple: true
+          path: flatref/v29
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47539399994
+          pattern: 'v31-model-*'
+          path: flatref
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47544751325
+          pattern: 'v32-model-*'
+          path: flatref/v32
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47544751325
+          artifact-ids: '15943991202'
+          merge-multiple: true
+          path: flatref/v32-calibration
+      - run: python -u -m ss7lab.v33_routing --mode evaluate --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --input world --model model --calibration calibration --out results --reference reference --reference-calibration reference-calibration --previous-calibration previous-calibration --hierarchy hierarchy --v28-calibration v28-calibration --flatref flatref
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v33-result-${{ matrix.seed }}-${{ matrix.condition }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v33-result-*'
+          path: worlds
+      - run: python -u -m ss7lab.v33_routing --mode aggregate --input worlds --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v33-routing-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
