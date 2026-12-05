@@ -66,7 +66,7 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False,independent_health=False,worker_faults=False,memory_faults=False,route_faults=False,memory_lifecycle=False,memory_lifetime_profile="standard",report_freeze=False,report_freeze_mode="full",service_policy=False,service_policy_faults=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False,independent_health=False,worker_faults=False,memory_faults=False,route_faults=False,memory_lifecycle=False,memory_lifetime_profile="standard",report_freeze=False,report_freeze_mode="full",service_policy=False,service_policy_faults=False,report_mixed=False):
     assert memory_lifecycle or memory_lifetime_profile=="standard"
     assert not without_truthful or replay
     assert not exposure or replay
@@ -120,11 +120,12 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         e.route_table=RouteTable(e,seed)
     assert report_freeze_mode in ("full","partial","intermittent")
     assert report_freeze or report_freeze_mode=="full"
+    assert report_freeze or not report_mixed
     report_cache=None
     if report_freeze:
         assert route_faults and replay
         from .report_fault import extend_report_schedule,ReportCache
-        faults=extend_report_schedule(topo,eps,faults,windows,seed,Episode,mode=report_freeze_mode)
+        faults=extend_report_schedule(topo,eps,faults,windows,seed,Episode,mode=report_freeze_mode,mixed=report_mixed)
         report_cache=ReportCache()
     assert service_policy or not service_policy_faults
     if service_policy:

@@ -56,11 +56,11 @@ def health_features(d,edges):
     assert len(h)==38,len(h)
     return d,h
 
-def generate(seed,out,profile_name=None,memory_lifecycle=False,memory_lifetime_profile="standard",save_edges=False,report_freeze=False,report_freeze_mode="full",service_policy=False,service_policy_faults=False):
+def generate(seed,out,profile_name=None,memory_lifecycle=False,memory_lifetime_profile="standard",save_edges=False,report_freeze=False,report_freeze_mode="full",service_policy=False,service_policy_faults=False,report_mixed=False):
     profile_name=profile(seed) if profile_name is None else profile_name
     raw,_,m=simulate(seed,hours=6,profile=profile_name,replay=True,node_processing=True,
         processing_telemetry=True,benign_processor_noise=True,technical_faults=True,
-        independent_health=True,worker_faults=True,memory_faults=True,route_faults=True,memory_lifecycle=memory_lifecycle,memory_lifetime_profile=memory_lifetime_profile,report_freeze=report_freeze,report_freeze_mode=report_freeze_mode,service_policy=service_policy,service_policy_faults=service_policy_faults)
+        independent_health=True,worker_faults=True,memory_faults=True,route_faults=True,memory_lifecycle=memory_lifecycle,memory_lifetime_profile=memory_lifetime_profile,report_freeze=report_freeze,report_freeze_mode=report_freeze_mode,service_policy=service_policy,service_policy_faults=service_policy_faults,report_mixed=report_mixed)
     # Exact original feature extraction, not a reconstruction of column names.
     # Remove privileged local/tap columns before transformation.
     raw=raw.drop(columns=[c for c in raw if c.startswith(("local_","tap_"))])

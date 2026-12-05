@@ -7,7 +7,7 @@ unchanged. No real protocol implementation or operational instructions.
 from collections import defaultdict,Counter
 import numpy as np
 
-def extend_report_schedule(topo,episodes,faults,windows,seed,episode_type,mode="full"):
+def extend_report_schedule(topo,episodes,faults,windows,seed,episode_type,mode="full",mixed=False):
     assert mode in ("full","partial","intermittent")
     rng=np.random.default_rng(np.random.SeedSequence([seed,940001]))
     result=list(faults);occupied=defaultdict(list)
@@ -23,6 +23,22 @@ def extend_report_schedule(topo,episodes,faults,windows,seed,episode_type,mode="
             n,a=choices[int(rng.integers(len(choices)))]
             result.append(episode_type(next_id,"report_freeze",n,a,a+length,1.,"standalone" if mode=="full" else mode))
             next_id+=1;occupied[n].append((a,a+length))
+    if mixed:
+        # Four 12-window subepisodes within existing compromise intervals.
+        # Avoid every existing technical episode, including standalone freezes.
+        # Separate RNG; the eight standalone episodes are unchanged.
+        r=np.random.default_rng(np.random.SeedSequence([seed,990001]))
+        for role in ("SP","STP","SCP","IGW"):
+            candidates=[]
+            for e in episodes:
+                if e.kind!="compromise" or topo.nodes[e.node].role!=role:continue
+                for a in range(e.start+2,e.stop-12):
+                    if all(f.node!=e.node or a+12+2<=f.start or a>=f.stop+2 for f in result):
+                        candidates.append((e.node,a))
+            if not candidates:raise RuntimeError("mixed report fault placement")
+            n,a=candidates[int(r.integers(len(candidates)))]
+            result.append(episode_type(next_id,"report_freeze",n,a,a+12,1.,mode))
+            next_id+=1
     return result
 
 class ReportCache:

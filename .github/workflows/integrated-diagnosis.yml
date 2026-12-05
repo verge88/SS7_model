@@ -1,0 +1,118 @@
+name: SS7 integrated simultaneous incident validation v19
+on:
+  push:
+    branches: [study/ss7-integrated-diagnosis]
+    paths:
+      - 'ss7lab/service_policy.py'
+      - 'ss7lab/integrated_diagnosis.py'
+      - 'tests/test_integrated_diagnosis.py'
+      - '.github/workflows/integrated-diagnosis.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_integrated_diagnosis.py -v
+      - run: python -m unittest discover -s tests -p test_selective_diagnosis.py -v
+      - run: python -m unittest discover -s tests -p test_model.py -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [99201,99202,99203,99204,99205,99206]
+        condition: [control, combined]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.integrated_diagnosis --mode world --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --out world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v19-${{ matrix.condition }}-${{ matrix.seed }}
+          path: world/
+          if-no-files-found: error
+          retention-days: 90
+  evaluate:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        condition: [control, combined]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: v19-${{ matrix.condition }}-*
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47393128882
+          artifact-ids: '15875710525'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47501590803
+          artifact-ids: '15924308967'
+          merge-multiple: true
+          path: calibration
+      - run: python -u -m ss7lab.integrated_diagnosis --mode evaluate --condition ${{ matrix.condition }} --input worlds --model frozen --evidence evidence --calibration calibration --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v19-result-${{ matrix.condition }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v19-result-*'
+          path: conditions
+      - run: python -u -m ss7lab.integrated_diagnosis --mode aggregate --input conditions --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: integrated-diagnosis-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
