@@ -16,6 +16,7 @@ env:
   MKL_NUM_THREADS: "2"
 jobs:
   checks:
+    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[resume-v24]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -24,7 +25,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r requirements.txt
-      - run: python -m unittest discover -s tests -p test_v24_refinement.py -v
+      - run: python -m unittest discover -s tests -p 'test_v24*.py' -v
       - run: python -m unittest discover -s tests -p test_operational_validation.py -v
   worlds:
     needs: checks
@@ -57,7 +58,7 @@ jobs:
           - {split: cal, seed: 112108, condition: combined}
           - {split: cal, seed: 112109, condition: combined}
           - {split: cal, seed: 112110, condition: combined}
-          - {split: cal, seed: 112112, condition: combined}
+          - {split: cal, seed: 112111, condition: combined}
           - {split: cal, seed: 112112, condition: combined}
           - {split: test, seed: 112201, condition: control}
           - {split: test, seed: 112201, condition: combined}
@@ -263,6 +264,7 @@ jobs:
           pattern: 'v24-result-*'
           path: worlds
       - run: python -u -m ss7lab.v24_refinement --mode aggregate --input worlds --out results
+      - run: python -u -m ss7lab.v24_error_analysis --input worlds --out results
       - uses: actions/upload-artifact@v4
         with:
           name: v24-refinement-results

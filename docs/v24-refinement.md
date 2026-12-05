@@ -16,3 +16,9 @@ and no regression in either condition on recall, FP and unsupported notification
 If infeasible, report null selection and replay exact V23-A. No test tuning.
 Report paired held-out bootstrap, per-class episode coverage, operational rates, and raw predictions.
 This is simulation only; targets are not measured improvements until CI completes.
+
+## Recovery after matrix defect
+Run 47514027290 completed fit but omitted CAL 112111 and duplicated CAL 112112.
+The recovery workflow uses the exact trained model artifact 15930866126, 11 explicitly pinned CAL artifacts (15929549584, 15929813122, 15930212285, 15929439221, 15929518895, 15929903927, 15930223784, 15930382225, 15930233578, 15930094271, 15930077908), generates only CAL 112111, and reuses the 24 untouched TEST artifacts from the same run. The duplicate 112112 artifact is excluded; no seed substitution or test tuning. Manifest/hash checks and split separation are unchanged.
+The full matrix is corrected and tested for exact membership and uniqueness. The [resume-v24] commit suppresses the redundant full workflow once.
+Post-test descriptive error analysis saves per-kind and per-world paired gains/losses (detection, not typed diagnosis). Attack/fault categories may overlap; do not sum them as disjoint classes. Normal role strata and joint categories are disjoint. Results cannot be used to select V24 thresholds; any later tuning requires fresh holdout seeds.

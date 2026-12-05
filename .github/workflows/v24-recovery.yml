@@ -1,0 +1,196 @@
+name: SS7 V24 recovery and error analysis
+on:
+  push:
+    branches: [study/ss7-v24-v23a-refinement]
+    paths:
+      - '.github/workflows/v24-recovery.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p 'test_v24*.py' -v
+      - run: python -m unittest discover -s tests -p test_operational_validation.py -v
+  missing:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47393128882
+          artifact-ids: '15875710525'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47501590803
+          artifact-ids: '15924308967'
+          merge-multiple: true
+          path: previous
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47504997955
+          artifact-ids: '15926760678'
+          merge-multiple: true
+          path: calibration
+      - run: python -u -m ss7lab.v24_refinement --mode world --seed 112111 --condition combined --out world
+      - run: python -u -m ss7lab.v24_refinement --mode prepare --seed 112111 --condition combined --input world --model frozen --evidence evidence --previous previous --calibration calibration --out prepared
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v24-cal-112111-combined
+          path: prepared/
+          if-no-files-found: error
+          retention-days: 90
+  calibrate:
+    needs: missing
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47514027290
+          artifact-ids: '15930866126'
+          merge-multiple: true
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47514027290
+          artifact-ids: '15929549584,15929813122,15930212285,15929439221,15929518895,15929903927,15930223784,15930382225,15930233578,15930094271,15930077908'
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          name: v24-cal-112111-combined
+          path: worlds/v24-cal-112111-combined
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929314911'
+          merge-multiple: true
+          path: reference
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929601682'
+          merge-multiple: true
+          path: reference-calibration
+      - run: python -u -m ss7lab.v24_refinement --mode calibrate --input worlds --model model --out calibration --reference reference --reference-calibration reference-calibration
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v24-calibration
+          path: calibration/
+          if-no-files-found: error
+          retention-days: 90
+  evaluate:
+    needs: calibrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        seed: [112201,112202,112203,112204,112205,112206,112207,112208,112209,112210,112211,112212]
+        condition: [control, combined]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47514027290
+          artifact-ids: '15930866126'
+          merge-multiple: true
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          name: v24-calibration
+          path: calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47514027290
+          name: v24-test-${{ matrix.seed }}-${{ matrix.condition }}
+          path: world
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929314911'
+          merge-multiple: true
+          path: reference
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929601682'
+          merge-multiple: true
+          path: reference-calibration
+      - run: python -u -m ss7lab.v24_refinement --mode evaluate --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --input world --model model --calibration calibration --out results --reference reference --reference-calibration reference-calibration
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v24-result-${{ matrix.seed }}-${{ matrix.condition }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v24-result-*'
+          path: worlds
+      - run: python -u -m ss7lab.v24_refinement --mode aggregate --input worlds --out results
+      - run: python -u -m ss7lab.v24_error_analysis --input worlds --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v24-recovery-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
