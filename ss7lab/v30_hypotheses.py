@@ -532,6 +532,6 @@ def main():
     elif a.mode=="prepare":prepare(a.input,a.seed,a.condition,a.model,a.evidence,a.previous,a.calibration,a.out)
     elif a.mode=="fit":fit(a.input,a.out,a.structure,a.capacity)
     elif a.mode=="calibrate":calibrate(a.input,a.hierarchy,a.model,a.reference,a.reference_calibration,a.previous_calibration,a.v28_calibration,a.flatref,a.out)
-    elif a.mode=="evaluate":evaluate(a.input,a.seed,a.condition,a.hierarchy,a.model,a.calibration,a.reference,a.reference_calibration,a.previous_calibration,a.v28_calibration,a.out)
+    elif a.mode=="evaluate":evaluate(a.input,a.seed,a.condition,a.hierarchy,a.model,a.calibration,a.reference,a.reference_calibration,a.previous_calibration,a.v28_calibration,a.flatref,a.out)
     else:aggregate(a.input,a.out)
 if __name__=="__main__":main()

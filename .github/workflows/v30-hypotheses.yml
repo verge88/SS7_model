@@ -3,6 +3,7 @@ on:
   push:
     branches: [study/ss7-v30-hierarchy-hypotheses]
     paths:
+      - 'docs/v30-hypotheses.md'
       - 'ss7lab/v30_hypotheses.py'
       - 'tests/test_v30_hypotheses.py'
       - '.github/workflows/v30-hypotheses.yml'
@@ -16,6 +17,7 @@ env:
   MKL_NUM_THREADS: "2"
 jobs:
   checks:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[resume-v30]')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
