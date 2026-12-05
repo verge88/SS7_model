@@ -60,14 +60,19 @@ def utility(p,info):
     hit=end[p[end]&p[end-1]&p[end-2]]
     return .6*len(np.unique(ids[hit]))/total+.4*float(p[y].mean())
 
-def choose(d,scores,shared,causes,budget=BUDGET):
+def choose(d,scores,shared,causes,budget=BUDGET,fixed=None):
     """Finite search over empirical per-channel cuts. Exact bitset union
     constraints, deterministic multi-start coordinate ascent. No test data.
     """
     HEADS=V3.ATTACKS+tuple(causes)+("any",)
     assert 0<=budget<=BUDGET
     rules=constraints(d,causes,budget)
-    hard=[(name,hs,bits(ix),limit) for name,hs,ix,limit in rules]
+    fixed=np.zeros(len(d),bool) if fixed is None else np.asarray(fixed,dtype=bool)
+    assert fixed.shape==(len(d),)
+    fixedbits=bits(fixed)
+    hard=[(name,hs,bits(ix),limit,fixedbits if name.endswith(":normal_all") else 0) for name,hs,ix,limit in rules]
+    for name,_,m,limit,f in hard:
+        assert (f&m).bit_count()<=limit,("fixed evidence exceeds budget",name)
     normal=~V2.any_label(d);positive=bits(~normal);npos=int((~normal).sum())
     infos={h:episode_index(d,h) for h in HEADS if h!="any"}
     opts={}
@@ -82,17 +87,17 @@ def choose(d,scores,shared,causes,budget=BUDGET):
         rows=[]
         for th in sorted(ths,reverse=True):
             p=s>th;b=bits(p)
-            if any((b&m).bit_count()>limit for _,hs,m,limit in hard if h in hs):continue
+            if any(((b|f)&m).bit_count()>limit for _,hs,m,limit,f in hard if h in hs):continue
             u=utility(p,infos[h]) if h!="any" else 0.
             rows.append((float(th),b,float(u)))
         assert rows and rows[0][0]==1.
         opts[h]=rows
     def objective(sel):
         b={h:opts[h][sel[h]][1] for h in HEADS}
-        allbits=0
+        allbits=fixedbits
         for v in b.values():allbits|=v
-        for _,hs,m,limit in hard:
-            u=0
+        for _,hs,m,limit,f in hard:
+            u=f
             for h in hs:u|=b[h]
             if (u&m).bit_count()>limit:return None
         values=[opts[h][sel[h]][2] for h in HEADS if h!="any"]
@@ -127,7 +132,7 @@ def choose(d,scores,shared,causes,budget=BUDGET):
             if bestobj is None or old>bestobj:best,bestobj=sel.copy(),old
     cuts={h:opts[h][best[h]][0] for h in HEADS}
     p={h:scores[h]>cuts[h] for h in HEADS}
-    checks=report_constraints(d,p,causes,budget)
+    checks=report_constraints(d,{**p,"any":p["any"]|fixed},causes,budget)
     assert all(v["false_alerts"]<=v["limit"] for v in checks.values())
     return cuts,dict(objective=list(bestobj),candidate_counts={h:len(opts[h]) for h in HEADS},trace=trace,constraints=checks)
 

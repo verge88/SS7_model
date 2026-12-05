@@ -1,0 +1,198 @@
+name: SS7 frozen architecture joint calibration v20
+on:
+  push:
+    branches: [study/ss7-final-calibration]
+    paths:
+      - 'ss7lab/final_calibration.py'
+      - 'ss7lab/incident_allocation.py'
+      - 'tests/test_final_calibration.py'
+      - '.github/workflows/final-calibration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_final_calibration.py -v
+      - run: python -m unittest discover -s tests -p test_integrated_diagnosis.py -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {split: cal, seed: 100101, condition: control}
+          - {split: cal, seed: 100102, condition: control}
+          - {split: cal, seed: 100103, condition: control}
+          - {split: cal, seed: 100104, condition: control}
+          - {split: cal, seed: 100105, condition: control}
+          - {split: cal, seed: 100106, condition: control}
+          - {split: cal, seed: 100107, condition: combined}
+          - {split: cal, seed: 100108, condition: combined}
+          - {split: cal, seed: 100109, condition: combined}
+          - {split: cal, seed: 100110, condition: combined}
+          - {split: cal, seed: 100111, condition: combined}
+          - {split: cal, seed: 100112, condition: combined}
+          - {split: test, seed: 100201, condition: control}
+          - {split: test, seed: 100201, condition: combined}
+          - {split: test, seed: 100202, condition: control}
+          - {split: test, seed: 100202, condition: combined}
+          - {split: test, seed: 100203, condition: control}
+          - {split: test, seed: 100203, condition: combined}
+          - {split: test, seed: 100204, condition: control}
+          - {split: test, seed: 100204, condition: combined}
+          - {split: test, seed: 100205, condition: control}
+          - {split: test, seed: 100205, condition: combined}
+          - {split: test, seed: 100206, condition: control}
+          - {split: test, seed: 100206, condition: combined}
+          - {split: test, seed: 100207, condition: control}
+          - {split: test, seed: 100207, condition: combined}
+          - {split: test, seed: 100208, condition: control}
+          - {split: test, seed: 100208, condition: combined}
+          - {split: test, seed: 100209, condition: control}
+          - {split: test, seed: 100209, condition: combined}
+          - {split: test, seed: 100210, condition: control}
+          - {split: test, seed: 100210, condition: combined}
+          - {split: test, seed: 100211, condition: control}
+          - {split: test, seed: 100211, condition: combined}
+          - {split: test, seed: 100212, condition: control}
+          - {split: test, seed: 100212, condition: combined}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.final_calibration --mode world --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --out world
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v20-${{ matrix.split }}-${{ matrix.condition }}-${{ matrix.seed }}
+          path: world/
+          if-no-files-found: error
+          retention-days: 90
+  calibrate:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v20-cal-*'
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47393128882
+          artifact-ids: '15875710525'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47501590803
+          artifact-ids: '15924308967'
+          merge-multiple: true
+          path: previous
+      - run: python -u -m ss7lab.final_calibration --mode calibrate --input worlds --model frozen --evidence evidence --previous previous --out calibration
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v20-calibration
+          path: calibration/
+          if-no-files-found: error
+          retention-days: 90
+  evaluate:
+    needs: calibrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        condition: [control, combined]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: v20-test-${{ matrix.condition }}-*
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          name: v20-calibration
+          path: calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47393128882
+          artifact-ids: '15875710525'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47501590803
+          artifact-ids: '15924308967'
+          merge-multiple: true
+          path: previous
+      - run: python -u -m ss7lab.final_calibration --mode evaluate --condition ${{ matrix.condition }} --input worlds --model frozen --evidence evidence --previous previous --calibration calibration --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v20-result-${{ matrix.condition }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v20-result-*'
+          path: conditions
+      - run: python -u -m ss7lab.final_calibration --mode aggregate --input conditions --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-calibration-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
