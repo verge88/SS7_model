@@ -1,0 +1,163 @@
+name: SS7 frozen long-horizon validation v22
+on:
+  push:
+    branches: [study/ss7-long-horizon]
+    paths:
+      - 'ss7lab/long_horizon.py'
+      - 'ss7lab/hybrid_incidents.py'
+      - 'tests/test_long_horizon.py'
+      - '.github/workflows/long-horizon.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_long_horizon.py -v
+      - run: python -m unittest discover -s tests -p test_operational_validation.py -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include:
+          - {seed: 110201, condition: control, hours: 24}
+          - {seed: 110201, condition: combined, hours: 24}
+          - {seed: 110202, condition: control, hours: 24}
+          - {seed: 110202, condition: combined, hours: 24}
+          - {seed: 110203, condition: control, hours: 24}
+          - {seed: 110203, condition: combined, hours: 24}
+          - {seed: 110204, condition: control, hours: 24}
+          - {seed: 110204, condition: combined, hours: 24}
+          - {seed: 110205, condition: control, hours: 24}
+          - {seed: 110205, condition: combined, hours: 24}
+          - {seed: 110206, condition: control, hours: 24}
+          - {seed: 110206, condition: combined, hours: 24}
+          - {seed: 110207, condition: control, hours: 24}
+          - {seed: 110207, condition: combined, hours: 24}
+          - {seed: 110208, condition: control, hours: 24}
+          - {seed: 110208, condition: combined, hours: 24}
+          - {seed: 110209, condition: control, hours: 24}
+          - {seed: 110209, condition: combined, hours: 24}
+          - {seed: 110210, condition: control, hours: 24}
+          - {seed: 110210, condition: combined, hours: 24}
+          - {seed: 110211, condition: control, hours: 24}
+          - {seed: 110211, condition: combined, hours: 24}
+          - {seed: 110212, condition: control, hours: 24}
+          - {seed: 110212, condition: combined, hours: 24}
+          - {seed: 110213, condition: control, hours: 24}
+          - {seed: 110213, condition: combined, hours: 24}
+          - {seed: 110214, condition: control, hours: 24}
+          - {seed: 110214, condition: combined, hours: 24}
+          - {seed: 110215, condition: control, hours: 24}
+          - {seed: 110215, condition: combined, hours: 24}
+          - {seed: 110216, condition: control, hours: 24}
+          - {seed: 110216, condition: combined, hours: 24}
+          - {seed: 110217, condition: control, hours: 24}
+          - {seed: 110217, condition: combined, hours: 24}
+          - {seed: 110218, condition: control, hours: 24}
+          - {seed: 110218, condition: combined, hours: 24}
+          - {seed: 110219, condition: control, hours: 24}
+          - {seed: 110219, condition: combined, hours: 24}
+          - {seed: 110220, condition: control, hours: 24}
+          - {seed: 110220, condition: combined, hours: 24}
+          - {seed: 110221, condition: control, hours: 24}
+          - {seed: 110221, condition: combined, hours: 24}
+          - {seed: 110222, condition: control, hours: 24}
+          - {seed: 110222, condition: combined, hours: 24}
+          - {seed: 110223, condition: control, hours: 24}
+          - {seed: 110223, condition: combined, hours: 24}
+          - {seed: 110224, condition: control, hours: 24}
+          - {seed: 110224, condition: combined, hours: 24}
+          - {seed: 110225, condition: control, hours: 48}
+          - {seed: 110225, condition: combined, hours: 48}
+          - {seed: 110226, condition: control, hours: 48}
+          - {seed: 110226, condition: combined, hours: 48}
+          - {seed: 110227, condition: control, hours: 48}
+          - {seed: 110227, condition: combined, hours: 48}
+          - {seed: 110228, condition: control, hours: 48}
+          - {seed: 110228, condition: combined, hours: 48}
+          - {seed: 110229, condition: control, hours: 48}
+          - {seed: 110229, condition: combined, hours: 48}
+          - {seed: 110230, condition: control, hours: 48}
+          - {seed: 110230, condition: combined, hours: 48}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47393128882
+          artifact-ids: '15875710525'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47501590803
+          artifact-ids: '15924308967'
+          merge-multiple: true
+          path: previous
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47504997955
+          artifact-ids: '15926760678'
+          merge-multiple: true
+          path: calibration
+      - name: Simulate continuous horizon
+        run: python -u -m ss7lab.long_horizon --mode world --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --out world
+      - name: Evaluate frozen detector
+        run: python -u -m ss7lab.long_horizon --mode evaluate --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --input world --model frozen --evidence evidence --previous previous --calibration calibration --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v22-world-${{ matrix.seed }}-${{ matrix.condition }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
+  aggregate:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v22-world-*'
+          path: worlds
+      - run: python -u -m ss7lab.long_horizon --mode aggregate --input worlds --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: long-horizon-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
