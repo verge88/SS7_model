@@ -56,11 +56,11 @@ def health_features(d,edges):
     assert len(h)==38,len(h)
     return d,h
 
-def generate(seed,out,profile_name=None,memory_lifecycle=False,memory_lifetime_profile="standard",save_edges=False,report_freeze=False,report_freeze_mode="full"):
+def generate(seed,out,profile_name=None,memory_lifecycle=False,memory_lifetime_profile="standard",save_edges=False,report_freeze=False,report_freeze_mode="full",service_policy=False,service_policy_faults=False):
     profile_name=profile(seed) if profile_name is None else profile_name
     raw,_,m=simulate(seed,hours=6,profile=profile_name,replay=True,node_processing=True,
         processing_telemetry=True,benign_processor_noise=True,technical_faults=True,
-        independent_health=True,worker_faults=True,memory_faults=True,route_faults=True,memory_lifecycle=memory_lifecycle,memory_lifetime_profile=memory_lifetime_profile,report_freeze=report_freeze,report_freeze_mode=report_freeze_mode)
+        independent_health=True,worker_faults=True,memory_faults=True,route_faults=True,memory_lifecycle=memory_lifecycle,memory_lifetime_profile=memory_lifetime_profile,report_freeze=report_freeze,report_freeze_mode=report_freeze_mode,service_policy=service_policy,service_policy_faults=service_policy_faults)
     # Exact original feature extraction, not a reconstruction of column names.
     # Remove privileged local/tap columns before transformation.
     raw=raw.drop(columns=[c for c in raw if c.startswith(("local_","tap_"))])
@@ -92,6 +92,10 @@ def generate(seed,out,profile_name=None,memory_lifecycle=False,memory_lifetime_p
     pd.concat([d[META],feature],axis=1).to_pickle(out/"data.pkl")
     (out/"columns.json").write_text(json.dumps(cols))
     if save_edges:edges.to_csv(out/"edges.csv",index=False)
+    if service_policy:
+        audit=pd.DataFrame(m.pop("service_policy_rows"))
+        audit=audit[audit.t>=D.WARM].copy();audit["seed"]=seed
+        audit.to_csv(out/"service_policy.csv",index=False)
     (out/"transport.json").write_text(json.dumps(m,indent=2))
     print("WORLD",seed,profile_name,len(d),len(full),len(h),flush=True)
 

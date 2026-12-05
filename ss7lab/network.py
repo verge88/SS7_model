@@ -74,6 +74,7 @@ class Engine:
         self.worker_blocked={}
         self.memory_pool=None
         self.route_table=None
+        self.service_policy=None
         # Audit only: never included in the observed KIE or model inputs.
         self.audit=defaultdict(Counter)
         self.exposure_enabled=False;self.exposure=Counter()
@@ -102,6 +103,9 @@ class Engine:
             self.drops[kind]+=count;self.count(u,("drop",),count)
             done(False);return
         if kind=="data" and self.route_table is not None and not self.route_table.admit(u,path[-1],count):
+            self.drops[kind]+=count;self.count(u,("drop",),count)
+            done(False);return
+        if kind=="data" and self.service_policy is not None and not self.service_policy.admit(u,op,count):
             self.drops[kind]+=count;self.count(u,("drop",),count)
             done(False);return
         if kind=="data" and self.memory_pool is not None and not self.memory_pool.admit(u,count):

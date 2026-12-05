@@ -66,7 +66,7 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False,independent_health=False,worker_faults=False,memory_faults=False,route_faults=False,memory_lifecycle=False,memory_lifetime_profile="standard",report_freeze=False,report_freeze_mode="full"):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False,independent_health=False,worker_faults=False,memory_faults=False,route_faults=False,memory_lifecycle=False,memory_lifetime_profile="standard",report_freeze=False,report_freeze_mode="full",service_policy=False,service_policy_faults=False):
     assert memory_lifecycle or memory_lifetime_profile=="standard"
     assert not without_truthful or replay
     assert not exposure or replay
@@ -126,6 +126,13 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         from .report_fault import extend_report_schedule,ReportCache
         faults=extend_report_schedule(topo,eps,faults,windows,seed,Episode,mode=report_freeze_mode)
         report_cache=ReportCache()
+    assert service_policy or not service_policy_faults
+    if service_policy:
+        assert route_faults and independent_health and replay
+        from .service_policy import ServicePolicy,extend_policy_schedule
+        if service_policy_faults:
+            faults=extend_policy_schedule(topo,eps,faults,windows,seed,Episode)
+        e.service_policy=ServicePolicy(e,seed)
     observer=None
     if independent_health:
         assert technical_faults
@@ -162,6 +169,9 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
         incidents=active[w];by={x.node:x for x in incidents}
         if e.memory_pool is not None:e.memory_pool.begin(w,fault_active[w])
         if e.route_table is not None:e.route_table.begin(w,incidents,fault_active[w])
+        if e.service_policy is not None:
+            e.service_policy.begin(w,incidents,fault_active[w])
+            e.at(w*DT+27.75,e.service_policy.snapshot,w)
         # Optional v0.27 surrogate: compromise causes node-local processing
         # capacity loss independent of report honesty. Attack counts, targets,
         # severities, routes and report-masking modes are otherwise unchanged.
@@ -320,6 +330,9 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
     if report_cache is not None:
         metrics["report_cache"]=report_cache.metrics()
         if report_freeze_mode!="full":metrics["report_cache"]["mode"]=report_freeze_mode
+    if e.service_policy is not None:
+        metrics["service_policy_model"]=e.service_policy.metrics()
+        metrics["service_policy_rows"]=e.service_policy.rows
     return df,eps,metrics
 
 def main():
