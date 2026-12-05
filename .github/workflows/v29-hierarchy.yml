@@ -1,0 +1,301 @@
+name: SS7 V29 matched hierarchy architecture study
+on:
+  push:
+    branches: [study/ss7-v29-hierarchy-ablation]
+    paths:
+      - 'ss7lab/v29_hierarchy.py'
+      - 'tests/test_v29_hierarchy.py'
+      - '.github/workflows/v29-hierarchy.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p 'test_v29_hierarchy.py' -v
+      - run: python -m unittest discover -s tests -p test_operational_validation.py -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include:
+          - {split: cal, seed: 117101, condition: control}
+          - {split: cal, seed: 117102, condition: control}
+          - {split: cal, seed: 117103, condition: control}
+          - {split: cal, seed: 117104, condition: control}
+          - {split: cal, seed: 117105, condition: control}
+          - {split: cal, seed: 117106, condition: control}
+          - {split: cal, seed: 117107, condition: control}
+          - {split: cal, seed: 117108, condition: control}
+          - {split: cal, seed: 117109, condition: control}
+          - {split: cal, seed: 117110, condition: control}
+          - {split: cal, seed: 117111, condition: control}
+          - {split: cal, seed: 117112, condition: control}
+          - {split: cal, seed: 117113, condition: combined}
+          - {split: cal, seed: 117114, condition: combined}
+          - {split: cal, seed: 117115, condition: combined}
+          - {split: cal, seed: 117116, condition: combined}
+          - {split: cal, seed: 117117, condition: combined}
+          - {split: cal, seed: 117118, condition: combined}
+          - {split: cal, seed: 117119, condition: combined}
+          - {split: cal, seed: 117120, condition: combined}
+          - {split: cal, seed: 117121, condition: combined}
+          - {split: cal, seed: 117122, condition: combined}
+          - {split: cal, seed: 117123, condition: combined}
+          - {split: cal, seed: 117124, condition: combined}
+          - {split: test, seed: 117201, condition: control}
+          - {split: test, seed: 117201, condition: combined}
+          - {split: test, seed: 117202, condition: control}
+          - {split: test, seed: 117202, condition: combined}
+          - {split: test, seed: 117203, condition: control}
+          - {split: test, seed: 117203, condition: combined}
+          - {split: test, seed: 117204, condition: control}
+          - {split: test, seed: 117204, condition: combined}
+          - {split: test, seed: 117205, condition: control}
+          - {split: test, seed: 117205, condition: combined}
+          - {split: test, seed: 117206, condition: control}
+          - {split: test, seed: 117206, condition: combined}
+          - {split: test, seed: 117207, condition: control}
+          - {split: test, seed: 117207, condition: combined}
+          - {split: test, seed: 117208, condition: control}
+          - {split: test, seed: 117208, condition: combined}
+          - {split: test, seed: 117209, condition: control}
+          - {split: test, seed: 117209, condition: combined}
+          - {split: test, seed: 117210, condition: control}
+          - {split: test, seed: 117210, condition: combined}
+          - {split: test, seed: 117211, condition: control}
+          - {split: test, seed: 117211, condition: combined}
+          - {split: test, seed: 117212, condition: control}
+          - {split: test, seed: 117212, condition: combined}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47393128882
+          artifact-ids: '15875710525'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47501590803
+          artifact-ids: '15924308967'
+          merge-multiple: true
+          path: previous
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47504997955
+          artifact-ids: '15926760678'
+          merge-multiple: true
+          path: calibration
+      - run: python -u -m ss7lab.v29_hierarchy --mode world --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --out world
+      - run: python -u -m ss7lab.v29_hierarchy --mode prepare --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --input world --model frozen --evidence evidence --previous previous --calibration calibration --out prepared
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v29-${{ matrix.split }}-${{ matrix.seed }}-${{ matrix.condition }}
+          path: prepared/
+          if-no-files-found: error
+          retention-days: 90
+  fit:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47519734383
+          pattern: 'v26-train-*'
+          path: worlds
+      - run: python -u -m ss7lab.v29_hierarchy --mode fit --input worlds --out hierarchy
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v29-hierarchy-model
+          path: hierarchy/
+          if-no-files-found: error
+          retention-days: 90
+  calibrate:
+    needs: [worlds, fit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47519734383
+          artifact-ids: '15933438038'
+          merge-multiple: true
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v29-cal-*'
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929314911'
+          merge-multiple: true
+          path: reference
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929601682'
+          merge-multiple: true
+          path: reference-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47523460236
+          artifact-ids: '15934878263'
+          merge-multiple: true
+          path: previous-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          name: v29-hierarchy-model
+          path: hierarchy
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47526482509
+          artifact-ids: '15935798586'
+          merge-multiple: true
+          path: v28-calibration
+      - run: python -u -m ss7lab.v29_hierarchy --mode calibrate --input worlds --model model --out calibration --reference reference --reference-calibration reference-calibration --previous-calibration previous-calibration --hierarchy hierarchy --v28-calibration v28-calibration
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v29-calibration
+          path: calibration/
+          if-no-files-found: error
+          retention-days: 90
+  evaluate:
+    needs: calibrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        seed: [117201,117202,117203,117204,117205,117206,117207,117208,117209,117210,117211,117212]
+        condition: [control, combined]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47519734383
+          artifact-ids: '15933438038'
+          merge-multiple: true
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          name: v29-calibration
+          path: calibration
+      - uses: actions/download-artifact@v4
+        with:
+          name: v29-test-${{ matrix.seed }}-${{ matrix.condition }}
+          path: world
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929314911'
+          merge-multiple: true
+          path: reference
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929601682'
+          merge-multiple: true
+          path: reference-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47523460236
+          artifact-ids: '15934878263'
+          merge-multiple: true
+          path: previous-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          name: v29-hierarchy-model
+          path: hierarchy
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47526482509
+          artifact-ids: '15935798586'
+          merge-multiple: true
+          path: v28-calibration
+      - run: python -u -m ss7lab.v29_hierarchy --mode evaluate --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --input world --model model --calibration calibration --out results --reference reference --reference-calibration reference-calibration --previous-calibration previous-calibration --hierarchy hierarchy --v28-calibration v28-calibration
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v29-result-${{ matrix.seed }}-${{ matrix.condition }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v29-result-*'
+          path: worlds
+      - run: python -u -m ss7lab.v29_hierarchy --mode aggregate --input worlds --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v29-hierarchy-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
