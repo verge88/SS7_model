@@ -1,0 +1,47 @@
+name: SS7 operational notification replay v21
+on:
+  push:
+    branches: [study/ss7-operational-validation]
+    paths:
+      - 'ss7lab/operational_validation.py'
+      - 'tests/test_operational_validation.py'
+      - '.github/workflows/operational-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_operational_validation.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47504997955
+          artifact-ids: '15927080208'
+          merge-multiple: true
+          path: original
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47504997955
+          artifact-ids: '15926760678'
+          merge-multiple: true
+          path: calibration
+      - run: python -u -m ss7lab.operational_validation --input original --calibration calibration --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: operational-validation-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
