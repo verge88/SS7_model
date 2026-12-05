@@ -1,7 +1,7 @@
 name: SS7 V29 matched hierarchy architecture study
 on:
   push:
-    branches: [study/ss7-v29-hierarchy-ablation]
+    branches: [study/ss7-v28-hierarchy-ablation]
     paths:
       - 'ss7lab/v29_hierarchy.py'
       - 'tests/test_v29_hierarchy.py'
