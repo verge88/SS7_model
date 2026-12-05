@@ -1,0 +1,320 @@
+name: SS7 V30 factorial hierarchy hypotheses
+on:
+  push:
+    branches: [study/ss7-v30-hierarchy-hypotheses]
+    paths:
+      - 'ss7lab/v30_hypotheses.py'
+      - 'tests/test_v30_hypotheses.py'
+      - '.github/workflows/v30-hypotheses.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p 'test_v30_hypotheses.py' -v
+      - run: python -m unittest discover -s tests -p test_operational_validation.py -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include:
+          - {split: cal, seed: 118101, condition: control}
+          - {split: cal, seed: 118102, condition: control}
+          - {split: cal, seed: 118103, condition: control}
+          - {split: cal, seed: 118104, condition: control}
+          - {split: cal, seed: 118105, condition: control}
+          - {split: cal, seed: 118106, condition: control}
+          - {split: cal, seed: 118107, condition: control}
+          - {split: cal, seed: 118108, condition: control}
+          - {split: cal, seed: 118109, condition: control}
+          - {split: cal, seed: 118110, condition: control}
+          - {split: cal, seed: 118111, condition: control}
+          - {split: cal, seed: 118112, condition: control}
+          - {split: cal, seed: 118113, condition: combined}
+          - {split: cal, seed: 118114, condition: combined}
+          - {split: cal, seed: 118115, condition: combined}
+          - {split: cal, seed: 118116, condition: combined}
+          - {split: cal, seed: 118117, condition: combined}
+          - {split: cal, seed: 118118, condition: combined}
+          - {split: cal, seed: 118119, condition: combined}
+          - {split: cal, seed: 118120, condition: combined}
+          - {split: cal, seed: 118121, condition: combined}
+          - {split: cal, seed: 118122, condition: combined}
+          - {split: cal, seed: 118123, condition: combined}
+          - {split: cal, seed: 118124, condition: combined}
+          - {split: test, seed: 118201, condition: control}
+          - {split: test, seed: 118201, condition: combined}
+          - {split: test, seed: 118202, condition: control}
+          - {split: test, seed: 118202, condition: combined}
+          - {split: test, seed: 118203, condition: control}
+          - {split: test, seed: 118203, condition: combined}
+          - {split: test, seed: 118204, condition: control}
+          - {split: test, seed: 118204, condition: combined}
+          - {split: test, seed: 118205, condition: control}
+          - {split: test, seed: 118205, condition: combined}
+          - {split: test, seed: 118206, condition: control}
+          - {split: test, seed: 118206, condition: combined}
+          - {split: test, seed: 118207, condition: control}
+          - {split: test, seed: 118207, condition: combined}
+          - {split: test, seed: 118208, condition: control}
+          - {split: test, seed: 118208, condition: combined}
+          - {split: test, seed: 118209, condition: control}
+          - {split: test, seed: 118209, condition: combined}
+          - {split: test, seed: 118210, condition: control}
+          - {split: test, seed: 118210, condition: combined}
+          - {split: test, seed: 118211, condition: control}
+          - {split: test, seed: 118211, condition: combined}
+          - {split: test, seed: 118212, condition: control}
+          - {split: test, seed: 118212, condition: combined}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47393128882
+          artifact-ids: '15875710525'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47501590803
+          artifact-ids: '15924308967'
+          merge-multiple: true
+          path: previous
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47504997955
+          artifact-ids: '15926760678'
+          merge-multiple: true
+          path: calibration
+      - run: python -u -m ss7lab.v30_hypotheses --mode world --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --out world
+      - run: python -u -m ss7lab.v30_hypotheses --mode prepare --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --input world --model frozen --evidence evidence --previous previous --calibration calibration --out prepared
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v30-${{ matrix.split }}-${{ matrix.seed }}-${{ matrix.condition }}
+          path: prepared/
+          if-no-files-found: error
+          retention-days: 90
+  fit:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        structure: [separate, joint]
+        capacity: [90, 180]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47519734383
+          pattern: 'v26-train-*'
+          path: worlds
+      - run: python -u -m ss7lab.v30_hypotheses --mode fit --input worlds --out hierarchy --structure ${{ matrix.structure }} --capacity ${{ matrix.capacity }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v30-model-${{ matrix.structure }}-${{ matrix.capacity }}
+          path: hierarchy/
+          if-no-files-found: error
+          retention-days: 90
+  calibrate:
+    needs: [worlds, fit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47519734383
+          artifact-ids: '15933438038'
+          merge-multiple: true
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v30-cal-*'
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929314911'
+          merge-multiple: true
+          path: reference
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929601682'
+          merge-multiple: true
+          path: reference-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47523460236
+          artifact-ids: '15934878263'
+          merge-multiple: true
+          path: previous-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v30-model-*'
+          path: hierarchy
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47526482509
+          artifact-ids: '15935798586'
+          merge-multiple: true
+          path: v28-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47530021387
+          artifact-ids: '15937460394'
+          merge-multiple: true
+          path: flatref
+      - run: python -u -m ss7lab.v30_hypotheses --mode calibrate --input worlds --model model --out calibration --reference reference --reference-calibration reference-calibration --previous-calibration previous-calibration --hierarchy hierarchy --v28-calibration v28-calibration --flatref flatref
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v30-calibration
+          path: calibration/
+          if-no-files-found: error
+          retention-days: 90
+  evaluate:
+    needs: calibrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        seed: [118201,118202,118203,118204,118205,118206,118207,118208,118209,118210,118211,118212]
+        condition: [control, combined]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47519734383
+          artifact-ids: '15933438038'
+          merge-multiple: true
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          name: v30-calibration
+          path: calibration
+      - uses: actions/download-artifact@v4
+        with:
+          name: v30-test-${{ matrix.seed }}-${{ matrix.condition }}
+          path: world
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929314911'
+          merge-multiple: true
+          path: reference
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929601682'
+          merge-multiple: true
+          path: reference-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47523460236
+          artifact-ids: '15934878263'
+          merge-multiple: true
+          path: previous-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v30-model-*'
+          path: hierarchy
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47526482509
+          artifact-ids: '15935798586'
+          merge-multiple: true
+          path: v28-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47530021387
+          artifact-ids: '15937460394'
+          merge-multiple: true
+          path: flatref
+      - run: python -u -m ss7lab.v30_hypotheses --mode evaluate --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --input world --model model --calibration calibration --out results --reference reference --reference-calibration reference-calibration --previous-calibration previous-calibration --hierarchy hierarchy --v28-calibration v28-calibration --flatref flatref
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v30-result-${{ matrix.seed }}-${{ matrix.condition }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v30-result-*'
+          path: worlds
+      - run: python -u -m ss7lab.v30_hypotheses --mode aggregate --input worlds --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v30-hypotheses-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
