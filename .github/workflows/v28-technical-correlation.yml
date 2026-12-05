@@ -1,0 +1,256 @@
+name: SS7 V28 entity-aware technical correlation
+on:
+  push:
+    branches: [study/ss7-v28-technical-correlation]
+    paths:
+      - 'ss7lab/v28_technical_correlation.py'
+      - 'tests/test_v28_technical_correlation.py'
+      - '.github/workflows/v28-technical-correlation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "2"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p 'test_v28*.py' -v
+      - run: python -m unittest discover -s tests -p test_operational_validation.py -v
+  worlds:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include:
+          - {split: cal, seed: 116101, condition: control}
+          - {split: cal, seed: 116102, condition: control}
+          - {split: cal, seed: 116103, condition: control}
+          - {split: cal, seed: 116104, condition: control}
+          - {split: cal, seed: 116105, condition: control}
+          - {split: cal, seed: 116106, condition: control}
+          - {split: cal, seed: 116107, condition: control}
+          - {split: cal, seed: 116108, condition: control}
+          - {split: cal, seed: 116109, condition: control}
+          - {split: cal, seed: 116110, condition: control}
+          - {split: cal, seed: 116111, condition: control}
+          - {split: cal, seed: 116112, condition: control}
+          - {split: cal, seed: 116113, condition: combined}
+          - {split: cal, seed: 116114, condition: combined}
+          - {split: cal, seed: 116115, condition: combined}
+          - {split: cal, seed: 116116, condition: combined}
+          - {split: cal, seed: 116117, condition: combined}
+          - {split: cal, seed: 116118, condition: combined}
+          - {split: cal, seed: 116119, condition: combined}
+          - {split: cal, seed: 116120, condition: combined}
+          - {split: cal, seed: 116121, condition: combined}
+          - {split: cal, seed: 116122, condition: combined}
+          - {split: cal, seed: 116123, condition: combined}
+          - {split: cal, seed: 116124, condition: combined}
+          - {split: test, seed: 116201, condition: control}
+          - {split: test, seed: 116201, condition: combined}
+          - {split: test, seed: 116202, condition: control}
+          - {split: test, seed: 116202, condition: combined}
+          - {split: test, seed: 116203, condition: control}
+          - {split: test, seed: 116203, condition: combined}
+          - {split: test, seed: 116204, condition: control}
+          - {split: test, seed: 116204, condition: combined}
+          - {split: test, seed: 116205, condition: control}
+          - {split: test, seed: 116205, condition: combined}
+          - {split: test, seed: 116206, condition: control}
+          - {split: test, seed: 116206, condition: combined}
+          - {split: test, seed: 116207, condition: control}
+          - {split: test, seed: 116207, condition: combined}
+          - {split: test, seed: 116208, condition: control}
+          - {split: test, seed: 116208, condition: combined}
+          - {split: test, seed: 116209, condition: control}
+          - {split: test, seed: 116209, condition: combined}
+          - {split: test, seed: 116210, condition: control}
+          - {split: test, seed: 116210, condition: combined}
+          - {split: test, seed: 116211, condition: control}
+          - {split: test, seed: 116211, condition: combined}
+          - {split: test, seed: 116212, condition: control}
+          - {split: test, seed: 116212, condition: combined}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47393128882
+          artifact-ids: '15875710525'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47501590803
+          artifact-ids: '15924308967'
+          merge-multiple: true
+          path: previous
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47504997955
+          artifact-ids: '15926760678'
+          merge-multiple: true
+          path: calibration
+      - run: python -u -m ss7lab.v28_technical_correlation --mode world --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --out world
+      - run: python -u -m ss7lab.v28_technical_correlation --mode prepare --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --input world --model frozen --evidence evidence --previous previous --calibration calibration --out prepared
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v28-${{ matrix.split }}-${{ matrix.seed }}-${{ matrix.condition }}
+          path: prepared/
+          if-no-files-found: error
+          retention-days: 90
+  calibrate:
+    needs: worlds
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47519734383
+          artifact-ids: '15933438038'
+          merge-multiple: true
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v28-cal-*'
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929314911'
+          merge-multiple: true
+          path: reference
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929601682'
+          merge-multiple: true
+          path: reference-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47523460236
+          artifact-ids: '15934878263'
+          merge-multiple: true
+          path: previous-calibration
+      - run: python -u -m ss7lab.v28_technical_correlation --mode calibrate --input worlds --model model --out calibration --reference reference --reference-calibration reference-calibration --previous-calibration previous-calibration
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v28-calibration
+          path: calibration/
+          if-no-files-found: error
+          retention-days: 90
+  evaluate:
+    needs: calibrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        seed: [116201,116202,116203,116204,116205,116206,116207,116208,116209,116210,116211,116212]
+        condition: [control, combined]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47519734383
+          artifact-ids: '15933438038'
+          merge-multiple: true
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          name: v28-calibration
+          path: calibration
+      - uses: actions/download-artifact@v4
+        with:
+          name: v28-test-${{ matrix.seed }}-${{ matrix.condition }}
+          path: world
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929314911'
+          merge-multiple: true
+          path: reference
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47510822728
+          artifact-ids: '15929601682'
+          merge-multiple: true
+          path: reference-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47523460236
+          artifact-ids: '15934878263'
+          merge-multiple: true
+          path: previous-calibration
+      - run: python -u -m ss7lab.v28_technical_correlation --mode evaluate --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --input world --model model --calibration calibration --out results --reference reference --reference-calibration reference-calibration --previous-calibration previous-calibration
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v28-result-${{ matrix.seed }}-${{ matrix.condition }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v28-result-*'
+          path: worlds
+      - run: python -u -m ss7lab.v28_technical_correlation --mode aggregate --input worlds --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v28-technical-correlation-results
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
