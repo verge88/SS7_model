@@ -1,0 +1,97 @@
+name: SS7 V37 label-free inference and model package
+on:
+  push:
+    branches: [study/ss7-v37-incident-diagnosis]
+    paths: ['ss7lab/v37_predict.py', '.github/workflows/v37-inference.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "2"
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47539399994
+          artifact-ids: '15940758043'
+          merge-multiple: true
+          path: package/models/v31-model-180
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47627797681
+          artifact-ids: '15978149777'
+          merge-multiple: true
+          path: package/models/v34-model-180
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47637545039
+          artifact-ids: '15983491418'
+          merge-multiple: true
+          path: package/models/v37-model-180
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47637545039
+          artifact-ids: '15983786013'
+          merge-multiple: true
+          path: package/models/v37-calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47654069000
+          name: v37-operating-point
+          path: calibrated
+      - name: Fetch verification observations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15982763862/zip" > "$RUNNER_TEMP/world.zip"
+          unzip -qo "$RUNNER_TEMP/world.zip" -d world
+      - name: Remove all ground-truth columns and run inference
+        run: |
+          cp calibrated/incident-detector.joblib calibrated/operating_point.json package/
+          python - <<'PY'
+          import json, pandas as pd
+          from ss7lab import v37_diagnosis as d
+          f = pd.read_pickle("world/fusion.pkl")
+          obs = json.load(open("world/manifest.json"))["columns"]
+          cols = [*d.KEYS,*obs,"policy_warning","report_warning",*("baseline_"+h for h in d.ATTACKS)]
+          assert not set(cols) & {"attack","episode","fault","fault_episode","severity"}
+          f[list(dict.fromkeys(cols))].to_pickle("observations.pkl")
+          PY
+          python -m ss7lab.v37_predict --input observations.pkl --models package/models --detector package/incident-detector.joblib --out predictions.csv
+      - name: Compare predictions with held-out study
+        run: |
+          python - <<'PY'
+          import json, pandas as pd
+          from ss7lab import v37_operating_point as op
+          from ss7lab import v37_diagnosis as d
+          f = pd.read_pickle("world/fusion.pkl")
+          p = pd.read_csv("predictions.csv")
+          pd.testing.assert_frame_equal(f[d.KEYS],p[d.KEYS],check_dtype=False)
+          counts = op.measures(f,p.alarm,p.notice)
+          ref = next(x for x in json.load(open("calibrated/evaluation.json"))["worlds"] if x["seed"]==125313)
+          assert ref["condition"] == "combined" and counts == ref["selected"]
+          print("INFERENCE_REPLAY",len(f),counts)
+          PY
+          cp docs/v37-diagnosis.md package/
+          cp requirements.txt package/
+          git rev-parse HEAD > package/source-commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SS7-V37-incident-detector
+          path: package/
+          if-no-files-found: error
+          retention-days: 90
