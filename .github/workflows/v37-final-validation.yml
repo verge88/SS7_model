@@ -1,4 +1,4 @@
-name: SS7 V37 final independent 3744h validation
+name: SS7 V37 final independent 3744h validation (isolated seed registry)
 on:
   push:
     branches: [study/ss7-v37-final-validation]

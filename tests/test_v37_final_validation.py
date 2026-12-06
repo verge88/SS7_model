@@ -24,7 +24,7 @@ class FinalValidationTests(unittest.TestCase):
         self.assertEqual(sum(len(s) for s in V.NOVEL.values())*24,576)
         self.assertEqual(len(set(V.NEW)),96)
         for seeds in (V.CAL,V.TEST,*V.NOVEL.values()):
-            self.assertEqual(np.bincount([V.V.index(s)%6 for s in seeds]).tolist(),[len(seeds)//6]*6)
+            self.assertEqual(np.bincount([V.NEW.index(s)%6 for s in seeds]).tolist(),[len(seeds)//6]*6)
         f=Path(__file__).resolve().parents[1]/".github/workflows/v37-final-validation.yml"
         found=[(int(n),c) for n,c in re.findall(r"\{seed: (\d+), condition: (control|combined)\}",f.read_text())]
         expected=[(s,c) for s in V.CAL+V.TEST for c in V.V.CONDITIONS]+[(s,"combined") for ss in V.NOVEL.values() for s in ss]

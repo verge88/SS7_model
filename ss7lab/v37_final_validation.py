@@ -25,7 +25,9 @@ NEW=CAL+TEST+tuple(s for ss in NOVEL.values() for s in ss)
 assert len(set(NEW))==96 and not set(NEW)&set(V.CAL+V.TEST+V.CERT+V.DEV)
 # Reuse the exact V37 generator, manifest validation and preparation.
 # Index modulo six fixes balanced load and lifetime strata.
-V.TEST=NEW
+def activate_worlds():
+    V.TEST=NEW
+
 ARMS=("full","no_role_fixed","no_role_recal")
 TARGET=O.TARGET_FPR
 
@@ -141,7 +143,7 @@ def metrics(d,p):
     return dict(counts=z,by_cause=rows,by_role=roles)
 
 def check_pair(d,a,m,n):
-    pd.testing.assert_frame_equal(d[V.META],a[V.META])
+    pd.testing.assert_frame_equal(d[list(V.META)],a[list(V.META)])
     assert m["world_hashes"]==n["world_hashes"] and m["background_digest"]==n["background_digest"]
     assert m["wire"]==n["wire"] and m["columns"]==n["columns"]
     # Only compromise's score stream and its temporal derivatives may
@@ -290,6 +292,7 @@ def aggregate(root,out):
     print("V37_FINAL_EDGES",json.dumps(edges),flush=True)
 
 def main():
+    activate_worlds()
     p=argparse.ArgumentParser()
     p.add_argument("--mode",required=True,choices=("generate","prepare","evaluate","calibrate","aggregate"))
     p.add_argument("--seed",type=int);p.add_argument("--condition",choices=V.CONDITIONS)
