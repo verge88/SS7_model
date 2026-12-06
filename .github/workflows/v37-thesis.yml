@@ -1,0 +1,151 @@
+name: SS7 V37 paired dissertation detector and technical channel
+on:
+  push:
+    branches: [study/ss7-v37-incident-diagnosis]
+    paths: ['ss7lab/v37_thesis.py', '.github/workflows/v37-thesis.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "1"
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include:
+          - {rep: 1, seed: 125201, condition: control, weights: '15273283158', thresholds: '15273832091', world: '15982804113'}
+          - {rep: 1, seed: 125201, condition: combined, weights: '15273283158', thresholds: '15273832091', world: '15982779441'}
+          - {rep: 2, seed: 125202, condition: control, weights: '15272907791', thresholds: '15273658728', world: '15983655202'}
+          - {rep: 2, seed: 125202, condition: combined, weights: '15272907791', thresholds: '15273658728', world: '15982749852'}
+          - {rep: 3, seed: 125203, condition: control, weights: '15273142221', thresholds: '15274250129', world: '15983351725'}
+          - {rep: 3, seed: 125203, condition: combined, weights: '15273142221', thresholds: '15274250129', world: '15983106375'}
+          - {rep: 4, seed: 125204, condition: control, weights: '15273685842', thresholds: '15274165138', world: '15982789951'}
+          - {rep: 4, seed: 125204, condition: combined, weights: '15273685842', thresholds: '15274165138', world: '15983521369'}
+          - {rep: 5, seed: 125205, condition: control, weights: '15273103566', thresholds: '15273876462', world: '15983261974'}
+          - {rep: 5, seed: 125205, condition: combined, weights: '15273103566', thresholds: '15273876462', world: '15983082680'}
+          - {rep: 6, seed: 125206, condition: control, weights: '15272628552', thresholds: '15273263557', world: '15982579057'}
+          - {rep: 6, seed: 125206, condition: combined, weights: '15272628552', thresholds: '15273263557', world: '15983556123'}
+          - {rep: 7, seed: 125207, condition: control, weights: '15272943335', thresholds: '15273389942', world: '15983207189'}
+          - {rep: 7, seed: 125207, condition: combined, weights: '15272943335', thresholds: '15273389942', world: '15982594149'}
+          - {rep: 8, seed: 125208, condition: control, weights: '15272848433', thresholds: '15273935945', world: '15982334877'}
+          - {rep: 8, seed: 125208, condition: combined, weights: '15272848433', thresholds: '15273935945', world: '15982903981'}
+          - {rep: 9, seed: 125209, condition: control, weights: '15273557663', thresholds: '15274155152', world: '15982619270'}
+          - {rep: 9, seed: 125209, condition: combined, weights: '15273557663', thresholds: '15274155152', world: '15983362058'}
+          - {rep: 10, seed: 125210, condition: control, weights: '15272918166', thresholds: '15273832015', world: '15983550971'}
+          - {rep: 10, seed: 125210, condition: combined, weights: '15272918166', thresholds: '15273832015', world: '15982604218'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46166958063
+          artifact-ids: '${{ matrix.weights }}'
+          merge-multiple: true
+          path: historic-model
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46166958063
+          artifact-ids: '${{ matrix.thresholds }}'
+          merge-multiple: true
+          path: historic-cuts
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47642865755
+          artifact-ids: '15984773039'
+          merge-multiple: true
+          path: diagnosis
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47637545039
+          artifact-ids: '${{ matrix.world }}'
+          merge-multiple: true
+          path: worlds/v37-test-${{ matrix.seed }}-${{ matrix.condition }}
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47539399994
+          artifact-ids: '15940758043'
+          merge-multiple: true
+          path: models/v31-model-180
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47627797681
+          artifact-ids: '15978149777'
+          merge-multiple: true
+          path: models/v34-model-180
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47637545039
+          artifact-ids: '15983491418'
+          merge-multiple: true
+          path: models/v37-model-180
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47637545039
+          artifact-ids: '15983786013'
+          merge-multiple: true
+          path: models/v37-calibration
+      - run: python -u -m ss7lab.v37_thesis --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --repetition ${{ matrix.rep }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thesis-v37-${{ matrix.rep }}-${{ matrix.condition }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
+  summary:
+    needs: paired
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'thesis-v37-*'
+          path: worlds
+      - name: Summarize paired results
+        run: |
+          python - <<'PY'
+          import json, pathlib, collections
+          reports = [json.loads(p.read_text()) for p in pathlib.Path('worlds').glob('*/result.json')]
+          assert {(r['repetition'], r['condition']) for r in reports} == {(i, c) for i in range(1,11) for c in ('control','combined')} and len(reports) == 20
+          summary = {}
+          for c in ('control','combined'):
+              rows = [r for r in reports if r['condition'] == c]
+              out = {}
+              for k in ('historical','combined','technical'):
+                  out[k] = dict(sum((collections.Counter(r[k]) for r in rows), collections.Counter()))
+              for k in ('historical_normal_notices','combined_normal_notices','lost_attack_alarms','lost_attack_notices','original_attack_notices'):
+                  out[k] = sum(r[k] for r in rows)
+              eps = {}
+              for r in rows:
+                  for e in r['episodes']:
+                      arm = eps.setdefault(e['arm'], {})
+                      entry = arm.setdefault(e['cause'], [0,0])
+                      entry[0] += e['detected']
+                      entry[1] += e['total']
+              out['episodes'] = eps
+              summary[c] = out
+              print('PAIRED_TOTAL', c, json.dumps(out))
+          pathlib.Path('summary.json').write_text(json.dumps(summary, indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v37-thesis-summary
+          path: summary.json
+          if-no-files-found: error
+          retention-days: 90
