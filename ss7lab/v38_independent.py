@@ -393,6 +393,7 @@ def summary_counts(d,al,heads,fault,ys,cond):
        "attack_tp":int((al&attack).sum()),"fault_tp":int((al&ys["fault"]).sum()),
        "typed_attack_tp":int((aa&attack).sum()),"typed_fault_tp":int((fault&ys["fault"]).sum()),
        "fault_only_as_attack":int((aa&faultonly).sum()),
+       "attack_channel_fp":int((aa&~attack).sum()),"fault_channel_fp":int((fault&~ys["fault"]).sum()),
        "attack_only_as_fault":int((fault&attack&~ys["fault"]).sum()),
        "class_tp":{h:int((heads.get(h,np.zeros(len(d),bool))&truth[h]).sum()) for h in ATTACKS},
        "conditions":{}}
@@ -409,7 +410,7 @@ def deficits(z,base,raw):
     losses=[]
     for c in CONDITIONS:
         x=z["conditions"][c];b=base["conditions"][c];a=raw["conditions"][c]
-        losses.extend([max(0,b["attack_tp"]-x["attack_tp"]),max(0,b["fault_tp"]-x["fault_tp"])])
+        losses.extend([max(0,b["attack_tp"]-x["attack_tp"]),max(0,b["fault_tp"]-x["fault_tp"]),max(0,a["typed_attack_tp"]-x["typed_attack_tp"])])
         losses.extend(max(0,a["class_tp"][h]-x["class_tp"][h]) for h in ATTACKS)
     return sum(losses)
 
@@ -503,6 +504,7 @@ def evaluate(path,s,c,model,cal,reference,refcal,prevcal,v28cal,flatref,out):
     res=dict(seed=s,condition=c,hashes=hashes,calibration=V9.sha(cp),selection=r["selection"],
         normal=int(normal.sum()),fault=int(ys["fault"].sum()),attack=int(ys["attack"].sum()),anomaly=int(ys["any"].sum()),
         fault_only=int((ys["fault"]&~ys["attack"]).sum()),attack_only=int((ys["attack"]&~ys["fault"]).sum()),
+        nonattack=int((~ys["attack"]).sum()),nonfault=int((~ys["fault"]).sum()),
         class_total={h:int(d.attack.eq(h).sum()) for h in ATTACKS},arms={},edge=P.confusion(truth.failed.eq(1).to_numpy(),edge))
     for name,(al,heads,fa,tc,em) in arms.items():
         q=summary_counts(d,al,heads,fa,ys,{c:np.ones(len(d),bool)});del q["conditions"]
@@ -515,13 +517,14 @@ def evaluate(path,s,c,model,cal,reference,refcal,prevcal,v28cal,flatref,out):
         q.update(emitted_fp=int((em&normal).sum()),unsupported=int((sent&~support).sum()),
             emitted_unsupported=int((emitted&~support).sum()),coverage=sum(v["union_hits"] for v in er),
             typed_fault_coverage=sum(v["union_hits"] for v in fr),episodes=sum(v["union_detected"] for v in er),episode_total=len(er),
-            attack_episodes=0,attack_episode_total=0,correct_attack_episodes=0,
+            attack_episodes=0,attack_episode_total=0,correct_attack_episodes=0,generic_attack_episodes=0,
             frozen_head_lost=sum(int((ah[h]&~heads.get(h,empty)).sum()) for h in ATTACKS),
             attack_class_fp={h:int((heads.get(h,empty)&~d.attack.eq(h).to_numpy()).sum()) for h in ATTACKS},
             by_fault={h:dict(tp=int((al&d.fault.eq(h).to_numpy()).sum()),total=int(d.fault.eq(h).sum())) for h in sorted(set(d.fault)-{"none"})})
         for (_,_,_,h),g in d[d.attack.ne("normal")].groupby(["seed","nid","episode","attack"],sort=False):
             ix=g.index.to_numpy();q["attack_episode_total"]+=1
             q["attack_episodes"]+=int(aa[ix].any())
+            q["generic_attack_episodes"]+=int(al[ix].any())
             q["correct_attack_episodes"]+=int(heads.get(h,empty)[ix].any())
         res["arms"][name]=q
     out.mkdir(parents=True,exist_ok=True)
@@ -529,12 +532,13 @@ def evaluate(path,s,c,model,cal,reference,refcal,prevcal,v28cal,flatref,out):
     print("V38_WORLD",s,c,json.dumps({h:{k:v[k] for k in ("attack_tp","typed_attack_tp","fault_tp","fp","emitted_fp")} for h,v in res["arms"].items()}),flush=True)
 
 def aggregate(root,out):
-    table=[];classes=[];faults=[];deltas=[];risk=[];worlds=[]
+    table=[];classes=[];faults=[];deltas=[];risk=[];worlds=[];edges=[]
     metric={"recall":("tp","anomaly"),"attack_recall":("attack_tp","attack"),"technical_recall":("fault_tp","fault"),
         "typed_attack_recall":("typed_attack_tp","attack"),"typed_fault_recall":("typed_fault_tp","fault"),
         "fpr":("fp","normal"),"all_node_fpr":("emitted_fp","normal"),"coverage":("coverage","fault"),
         "typed_fault_coverage":("typed_fault_coverage","fault"),"fault_episode_recall":("episodes","episode_total"),
-        "attack_episode_recall":("attack_episodes","attack_episode_total"),"correct_attack_episode_recall":("correct_attack_episodes","attack_episode_total"),
+        "generic_attack_episode_recall":("generic_attack_episodes","attack_episode_total"),"attack_episode_recall":("attack_episodes","attack_episode_total"),"correct_attack_episode_recall":("correct_attack_episodes","attack_episode_total"),
+        "attack_channel_fpr":("attack_channel_fp","nonattack"),"fault_channel_fpr":("fault_channel_fp","nonfault"),
         "fault_only_as_attack_rate":("fault_only_as_attack","fault_only"),"attack_only_as_fault_rate":("attack_only_as_fault","attack_only")}
     sel=None;manifest=None
     for splitname in ("test","cert"):
@@ -544,6 +548,8 @@ def aggregate(root,out):
             assert [v["seed"] for v in rr]==seeds and all(v["condition"]==c for v in rr)
             if sel is None:sel=rr[0]["selection"];manifest=(rr[0]["calibration"],rr[0]["hashes"])
             assert all(v["selection"]==sel and (v["calibration"],v["hashes"])==manifest for v in rr)
+            ec={k:sum(v["edge"][k] for v in rr) for k in ("tp","fp","tn","fn")}
+            edges.append(dict(split=splitname,condition=c,**ec,recall=ec["tp"]/(ec["tp"]+ec["fn"]),fpr=ec["fp"]/(ec["fp"]+ec["tn"])))
             rng=np.random.default_rng(126401)
             ix=np.concatenate([rng.choice([i for i,s in enumerate(seeds) if index(s)%6==j],size=(10000,2),replace=True) for j in range(6)],axis=1)
             arrays={}
@@ -583,9 +589,10 @@ def aggregate(root,out):
                                 boot=(a[ix].sum(axis=1)-b[ix].sum(axis=1))/n[ix].sum(axis=1)
                                 deltas.append(dict(condition=c,arm=name,reference=base,metric=key,delta_pp=float(100*(a.sum()-b.sum())/n.sum()),ci95=(100*np.quantile(boot,[.025,.975])).tolist()))
     out.mkdir(parents=True,exist_ok=True)
-    for name,v in (("architecture",table),("by_attack",classes),("by_fault",faults),("paired_deltas",deltas),("risk",risk),("world_fpr",worlds)):
+    for name,v in (("architecture",table),("by_attack",classes),("by_fault",faults),("paired_deltas",deltas),("risk",risk),("world_fpr",worlds),("edge",edges)):
         pd.DataFrame(v).to_csv(out/(name+".csv"),index=False)
     (out/"selection.json").write_text(json.dumps(sel,indent=2))
+    print("V38_EDGES",json.dumps(edges),flush=True)
     print("V38_RESULTS",json.dumps(table),flush=True)
     print("V38_ATTACKS",json.dumps(classes),flush=True)
     print("V38_DELTAS",json.dumps(deltas),flush=True)
