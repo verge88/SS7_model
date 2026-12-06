@@ -39,21 +39,24 @@ jobs:
 
           report = json.loads(Path("results/incidents/metrics.json").read_text())
           print("## Held-out synthetic worlds\n")
-          print("| Model | Attack precision | Attack recall | Fault precision | Fault recall |")
-          print("| --- | ---: | ---: | ---: | ---: |")
-          for name in ("attack_only", "joint"):
-              metrics = report[name]["window_metrics"]
-              values = [metrics[group][metric] for group in ("attack", "fault")
-                        for metric in ("precision", "recall")]
-              print(f"| {name} | " + " | ".join(f"{value:.1%}" for value in values) + " |")
+          print("| Model | Attack recall | Fault recall | Normal windows with false alerts | False share of alerts | Confirmed false alerts |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: |")
+          for name in ("baseline_joint", "joint"):
+              metrics = report[name]["alarms"]
+              values = [metrics[key] for key in ("attack_recall", "fault_recall",
+                                                  "normal_alarm_rate", "false_alert_fraction")]
+              rates = " | ".join(f"{value:.2%}" for value in values)
+              print(f"| {name} | {rates} | {metrics['false_alarm_starts']} |")
           print("\n### Technical fault episodes\n")
-          print("| Fault | Detected episodes | Subtype recall |")
-          print("| --- | ---: | ---: |")
+          print("| Fault | Previous model | Updated model | Subtype recall |")
+          print("| --- | ---: | ---: | ---: |")
           for kind in ("link_failure", "link_degradation", "processor_overload"):
+              baseline = report["baseline_joint"]["episodes"][kind]
               result = report["joint"]["episodes"][kind]
               recall = result["subtype_recall"]
               formatted = f"{recall:.1%}" if recall is not None else "n/a"
-              print(f"| {kind} | {result['detected']}/{result['total']} | {formatted} |")
+              print(f"| {kind} | {baseline['detected']}/{baseline['total']} | "
+                    f"{result['detected']}/{result['total']} | {formatted} |")
           PY
       - uses: actions/upload-artifact@v4
         with:

@@ -4,7 +4,9 @@ from collections import Counter
 import numpy as np
 import pandas as pd
 
-from ss7lab.incident_detection import FEATURES, decisions, group_labels, prepare, truth
+from ss7lab.incident_detection import (
+    FEATURES, alarm_metrics, decisions, group_labels, prepare, smoothed_probabilities, truth,
+)
 from ss7lab.monitor import decode, encode, key, link_health_features
 from ss7lab.network import Engine, Topology
 from ss7lab.simulator import FAULT_CLASSES, schedule
@@ -56,3 +58,18 @@ class TestIncidentDetection(unittest.TestCase):
         scores = np.array([[.4, .3], [.8, .15], [.2, .7], [.48, .46]])
         self.assertEqual(decisions(scores, [.5, .45], ("attack", "fault")).tolist(),
                          ["normal", "attack", "fault", "fault"])
+
+    def test_probability_averaging_uses_only_current_segment_and_past(self):
+        scores = np.array([[.9], [.3], [.6], [.0], [.2]])
+        segment = np.array([1, 1, 1, 2, 2])
+        averaged = smoothed_probabilities(scores, segment, 3)
+        np.testing.assert_allclose(averaged[:, 0], [.9, .6, .6, 0, .1])
+
+    def test_false_alarm_confirmations_count_long_stretches_once(self):
+        actual = np.array(["normal"] * 9 + ["attack", "fault"])
+        predicted = np.array(["fault"] * 6 + ["attack"] * 4 + ["fault"])
+        segment = np.array([1] * 4 + [2] * 7)
+        metrics = alarm_metrics(actual, predicted, segment)
+        self.assertEqual(metrics["false_alarm_starts"], 2)
+        self.assertEqual(metrics["normal_alarm_rate"], 1.)
+        self.assertAlmostEqual(metrics["false_alert_fraction"], 9 / 11)
