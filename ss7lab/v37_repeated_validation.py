@@ -47,11 +47,24 @@ def sweep(truth,gate,score,thresholds=GRID):
 
 def evaluate(args):
     record=[]
+    novel_detail=[]
     original=F.infer
     def capture(d,m,frozen,artifact,cut):
         p,g,s,old=original(d,m,frozen,artifact,cut)
         if args.seed not in F.CAL:
             record.append(sweep(d.attack.ne("normal")|d.fault.ne("none"),g,s))
+            if F.kind_for(args.seed)!="known":
+                for stratum,mask in (("standalone",d.attack.eq("normal")),("mixed",d.attack.ne("normal"))):
+                    truth=d.fault.eq("report_freeze")&mask
+                    def ep(eligible):
+                        return F.S.episode_counts(d,truth,F.kind_for(args.seed),"fault_episode",eligible)
+                    generic=ep(p.notice)
+                    undetermined=ep(p.notice&F.V.V21.confirm(d,p.state.eq("undetermined")))
+                    known=ep(p.notice&F.V.V21.confirm(d,p.loc[:,F.D.FAULTS].any(axis=1)))
+                    attack=ep(p.notice&F.V.V21.confirm(d,p.loc[:,F.D.ATTACKS].any(axis=1)))
+                    novel_detail.append(dict(stratum=stratum,total=generic["total"],detected=generic["detected"],
+                        undetermined=undetermined["detected"],known_fault=known["detected"],attack_label=attack["detected"],
+                        windows=int(truth.sum()),hit=int((truth&p.alarm).sum())))
         return p,g,s,old
     with patch.object(F,"infer",capture):
         F.world(args.seed,args.condition,args.raw,args.full,args.off,args.package,args.calibration,args.out)
@@ -62,6 +75,7 @@ def evaluate(args):
         z["sweeps"]={"full":record[0]}
         if len(record)==2:z["sweeps"]["no_role"]=record[1]
         z["repetition"]=args.repetition
+        z["novel_strata"]=novel_detail
         path.write_text(json.dumps(z,separators=(",",":")))
 
 def main():
