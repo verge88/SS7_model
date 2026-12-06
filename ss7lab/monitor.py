@@ -17,6 +17,8 @@ def schema(topo,n):
         base+=tuple(("stage",d,op,j) for d in ("in","out") for op in OPS for j in range(stage_count(op)))
     if getattr(topo,"processing_telemetry_enabled",False):
         base+=(("proc","messages"),("proc","busy_us"),("proc","queue_us"))
+    if getattr(topo,"fault_telemetry_enabled",False):
+        base+=(("link_errors",),)
     return base
 
 def measured(c,rng,miss=.006,extra=.003):
@@ -122,6 +124,12 @@ def processor_features(c):
             "proc_busy_ms":math.log1p(busy_ms),
             "proc_queue_ms":math.log1p(queue_ms)}
 
+def link_health_features(c,degree):
+    """Derive link activity and errors from traffic observed by this node."""
+    peers={k[1] for k,v in c.items() if k[0] in ("in","out") and v>0}
+    return {"link_active_fraction":len(peers)/max(degree,1),
+            "link_errors":math.log1p(c[("link_errors",)])}
+
 def residual(a,b):
     return abs(a-b)/max(a+b,1)
 
@@ -197,6 +205,9 @@ def observe(h,epoch,include_tap=True):
         row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in features(c).items()})
         if getattr(topo,"processing_telemetry_enabled",False):
             row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in processor_features(c).items()})
+        if getattr(topo,"fault_telemetry_enabled",False):
+            row.update({"reported_"+k:v if n in h.fresh else np.nan
+                        for k,v in link_health_features(c,len(topo.adj[n])).items()})
         if getattr(topo,"context_enabled",False):row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in context_features(c).items()})
         if getattr(topo,"flow_history_enabled",False):row.update({"reported_"+k:v if stamp>=0 else np.nan for k,v in history_features(c).items()})
         for op in OPS:

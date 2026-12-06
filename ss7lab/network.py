@@ -63,6 +63,7 @@ class Engine:
         self.topo=topo;self.rng=np.random.default_rng(seed)
         self.now=0.;self.events=[];self.serial=itertools.count()
         self.free=defaultdict(float);self.failed=frozenset()
+        self.link_error_rates={}
         self.stats=defaultdict(Counter);self.tap=defaultdict(Counter)
         self.bits=Counter();self.drops=Counter();self.sent=Counter()
         self.flow_observation=False;self.flow=defaultdict(Counter)
@@ -128,8 +129,10 @@ class Engine:
         self.at(start+service+prop,self._arrival,path,i,op,count,size,done,kind,0,audit,stage)
     def _arrival(self,path,i,op,count,size,done,kind,retry,audit=None,stage=None):
         u,v=path[i:i+2];k=(u,v);cap,prop=self.topo.links[k]
-        if k in self.failed or self.rng.random()<.001:
+        if k in self.failed or self.rng.random()<self.link_error_rates.get(k,.001):
             if retry==0 and k not in self.failed:
+                if kind=="data" and getattr(self.topo,"fault_telemetry_enabled",False):
+                    self.count(u,("link_errors",),count)
                 start=max(self.now,self.free[k]);dur=size*count*8/cap
                 if start-self.now+dur<=1.5:
                     self.free[k]=start+dur;self.bits[k,kind]+=size*count*8

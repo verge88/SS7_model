@@ -11,6 +11,7 @@ from .flow_history import FlowHistory
 from .link_observation import link_snapshot
 
 CLASSES=("sms_interception","location_tracking","signalling_dos","irsf","compromise")
+FAULT_CLASSES=("link_failure","link_degradation","processor_overload")
 @dataclass(frozen=True)
 class Episode:
     id:int
@@ -21,7 +22,7 @@ class Episode:
     severity:float
     mode:str=""
 
-def schedule(topo,rng,windows):
+def schedule(topo,rng,windows,technical_faults=False):
     eps=[];occupied=defaultdict(list)
     def place(kind,n,severity,mode=""):
         length=int(rng.integers(25,65))
@@ -42,6 +43,21 @@ def schedule(topo,rng,windows):
     for _ in range(24):
         n=int(rng.choice(topo.monitored))
         place(str(rng.choice(["campaign","maintenance","burst","link_failure"])),n,float(rng.uniform(.4,2.0)))
+    if technical_faults:
+        for kind,bounds in (("link_degradation",(.12,.55)),("processor_overload",(.0007,.005))):
+            for role in ("SP","STP","SCP","IGW"):
+                candidates=[n for n in topo.monitored if topo.nodes[n].role==role]
+                for _ in range(3):
+                    # Busy nodes may have no room left in a short benchmark.
+                    severity=float(rng.uniform(*bounds))
+                    slots=[(int(n),s) for n in candidates for s in range(80,windows-40)
+                           if all(s+36<=a or s>=b+2 for a,b in occupied[n])]
+                    if not slots:
+                        raise RuntimeError(f"No slot for {kind} on role {role}; increase hours")
+                    n,s=slots[int(rng.integers(len(slots)))]
+                    stop=s+int(rng.integers(12,35))
+                    occupied[n].append((s,stop))
+                    eps.append(Episode(len(eps),kind,n,s,stop,severity))
     return eps
 
 def claimed_report(c,ep,rng):
@@ -50,7 +66,7 @@ def claimed_report(c,ep,rng):
     fraction=.72 if ep.mode=="partial" else float(rng.uniform(.65,.97))
     return Counter({k:int(round(v*fraction)) for k,v in c.items()})
 
-def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False):
+def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,replay=False,without_truthful=False,edge_context=False,stage=False,exposure=False,episode_exposure=False,link_observation=False,node_processing=False,processing_telemetry=False,holding_sampler=None,processor_extra_scale=1.,benign_processor_noise=False,calibration_audit=False,technical_faults=False):
     assert not without_truthful or replay
     assert not exposure or replay
     assert not episode_exposure or replay
@@ -60,6 +76,9 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
     topo=Topology(seed);e=Engine(topo,seed+100000);h=Hierarchy(e,seed)
     topo.context_enabled=context;e.flow_observation=context
     topo.edge_context_enabled=edge_context
+    node_processing=node_processing or technical_faults
+    processing_telemetry=processing_telemetry or technical_faults
+    topo.fault_telemetry_enabled=technical_faults
     assert not processing_telemetry or node_processing
     topo.processing_telemetry_enabled=processing_telemetry
     assert not stage or context
@@ -79,7 +98,7 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
     rng=np.random.default_rng(seed+200000);traffic=np.random.default_rng(seed+300000)
     reports=np.random.default_rng(seed+400000)
     windows=int(hours*3600/DT);assert windows>=240
-    eps=schedule(topo,rng,windows)
+    eps=schedule(topo,rng,windows,technical_faults=technical_faults)
     if not attack:eps=[x for x in eps if x.kind not in CLASSES]
     # Keep schedule and ground truth for matching only; suppress injection and
     # label in observation rows of the counterfactual branch.
@@ -87,6 +106,10 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
     active=defaultdict(list)
     for x in eps:
         for w in range(x.start,x.stop):active[w].append(x)
+    degradation_peers={
+        x.id:int(np.random.default_rng(np.random.SeedSequence([seed,921,x.id])).choice(sorted(topo.adj[x.node])))
+        for x in eps if x.kind=="link_degradation"
+    }
     sources=[n for n in topo.ends if topo.nodes[n].role=="SP"]+topo.external
     sp=[n for n in topo.ends if topo.nodes[n].role=="SP"]
     scp=[n for n in topo.ends if topo.nodes[n].role=="SCP"]
@@ -103,10 +126,20 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
             if replay and background:digest.update(repr((when,a,b,op,n,choice)).encode())
             e.at(when,e.transaction,a,b,op,n,choice,audit)
     def workload(w):
+        incidents=active[w];by={x.node:x for x in incidents}
         if benign_processor_noise:
             # Uncalibrated independent background-work sensitivity; no labels.
             e.processor_background={n:float(.00012*proc_rng.lognormal(-.5,.9)+(0.0015 if proc_rng.random()<.03 else 0.)) for n in topo.monitored}
-        incidents=active[w];by={x.node:x for x in incidents}
+        if technical_faults:
+            if not benign_processor_noise:e.processor_background={}
+            e.link_error_rates={}
+            for x in incidents:
+                if x.kind=="processor_overload":
+                    e.processor_background[x.node]=e.processor_background.get(x.node,0.)+x.severity
+                elif x.kind=="link_degradation":
+                    peer=degradation_peers[x.id]
+                    for link in ((x.node,peer),(peer,x.node)):
+                        e.link_error_rates[link]=max(e.link_error_rates.get(link,0.),x.severity)
         # Optional v0.27 surrogate: compromise causes node-local processing
         # capacity loss independent of report honesty. Attack counts, targets,
         # severities, routes and report-masking modes are otherwise unchanged.
@@ -195,10 +228,16 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
                 if topo.nodes[k[0]].role=="SP" and topo.nodes[k[1]].role=="STP" or topo.nodes[k[1]].role=="SP" and topo.nodes[k[0]].role=="STP":
                     bits=e.bits[k,"data"];hourly.append((w//120,k[0],k[1],(bits-prev_bits.get(k,0))/(cap*3600)));prev_bits[k]=bits
         if w>0:
+            if technical_faults:
+                faults={x.node:x for x in active[epoch] if x.kind in FAULT_CLASSES}
             for row in observe(h,epoch):
                 n=row["nid"];x=labels.get(n)
                 row.update(seed=seed,t=epoch,episode=x.id if x else -1,attack=x.kind if x else "normal",
                            mode=x.mode if x else "",severity=x.severity if x else 0.)
+                if technical_faults:
+                    fault=faults.get(n)
+                    row.update(fault=fault.kind if fault else "normal",
+                               fault_episode=fault.id if fault else -1)
                 rows.append(row)
                 if exposure:
                     exposure_rows.append((n,epoch,int(e.exposure.pop((epoch,n),0))))
@@ -232,8 +271,10 @@ def simulate(seed,hours=24,attack=True,profile="legacy",flow_history=False,repla
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--seed",type=int,required=True);p.add_argument("--hours",type=int,default=24)
-    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");p.add_argument("--replay",action="store_true");p.add_argument("--without-truthful",action="store_true");p.add_argument("--edge-context",action="store_true");p.add_argument("--stage",action="store_true");p.add_argument("--exposure",action="store_true");p.add_argument("--episode-exposure",action="store_true");p.add_argument("--link-observation",action="store_true");p.add_argument("--node-processing",action="store_true");p.add_argument("--processing-telemetry",action="store_true");a=p.parse_args()
-    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history,a.replay,a.without_truthful,a.edge_context,a.stage,a.exposure,a.episode_exposure,a.link_observation,a.node_processing,a.processing_telemetry);a.output.mkdir(parents=True,exist_ok=True)
+    p.add_argument("--output",type=Path,required=True);p.add_argument("--benign",action="store_true");p.add_argument("--profile",choices=("legacy","moderate","busy","peak"),default="legacy");p.add_argument("--flow-history",action="store_true");p.add_argument("--replay",action="store_true");p.add_argument("--without-truthful",action="store_true");p.add_argument("--edge-context",action="store_true");p.add_argument("--stage",action="store_true");p.add_argument("--exposure",action="store_true");p.add_argument("--episode-exposure",action="store_true");p.add_argument("--link-observation",action="store_true");p.add_argument("--node-processing",action="store_true");p.add_argument("--processing-telemetry",action="store_true")
+    p.add_argument("--technical-faults",action="store_true",help="simulate and label equipment and link faults")
+    a=p.parse_args()
+    d,e,m=simulate(a.seed,a.hours,not a.benign,a.profile,a.flow_history,a.replay,a.without_truthful,a.edge_context,a.stage,a.exposure,a.episode_exposure,a.link_observation,a.node_processing,a.processing_telemetry,technical_faults=a.technical_faults);a.output.mkdir(parents=True,exist_ok=True)
     if a.exposure:
         pd.DataFrame(m.pop("exposure_rows"),columns=["nid","t","exposed_messages"]).to_pickle(a.output/"exposure.pkl")
     if a.episode_exposure:
