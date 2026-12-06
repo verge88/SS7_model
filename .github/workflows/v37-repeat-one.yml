@@ -1,0 +1,408 @@
+name: SS7 V37 one full independent repetition
+on:
+  workflow_call:
+    inputs:
+      repetition:
+        required: true
+        type: number
+permissions:
+  contents: read
+  actions: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "2"
+  MKL_NUM_THREADS: "1"
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p 'test_v37_repeated_validation.py' -v
+  role_cal:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include:
+          - {seed: 128101, condition: control}
+          - {seed: 128101, condition: combined}
+          - {seed: 128102, condition: control}
+          - {seed: 128102, condition: combined}
+          - {seed: 128103, condition: control}
+          - {seed: 128103, condition: combined}
+          - {seed: 128104, condition: control}
+          - {seed: 128104, condition: combined}
+          - {seed: 128105, condition: control}
+          - {seed: 128105, condition: combined}
+          - {seed: 128106, condition: control}
+          - {seed: 128106, condition: combined}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47393128882
+          artifact-ids: '15875710525'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47501590803
+          artifact-ids: '15924308967'
+          merge-multiple: true
+          path: previous
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47504997955
+          artifact-ids: '15926760678'
+          merge-multiple: true
+          path: calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47654410335
+          artifact-ids: '15989642181'
+          merge-multiple: true
+          path: package
+      - run: python -u -m ss7lab.v37_repeated_validation --repetition ${{ inputs.repetition }} --mode generate --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --out raw
+      - run: python -u -m ss7lab.v37_repeated_validation --repetition ${{ inputs.repetition }} --mode prepare --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --raw raw --full full --off off --models frozen --evidence evidence --previous previous --calibration calibration
+      - run: python -u -m ss7lab.v37_repeated_validation --repetition ${{ inputs.repetition }} --mode evaluate --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --raw raw --full full --off off --package package --out result
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v37-r${{ inputs.repetition }}-cal-${{ matrix.seed }}-${{ matrix.condition }}
+          path: result/
+          if-no-files-found: error
+          retention-days: 90
+  calibrate:
+    needs: role_cal
+    outputs:
+      artifact_id: ${{ steps.cut.outputs.artifact-id }}
+      digest: ${{ steps.cut.outputs.artifact-digest }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - name: Fetch all 12 repetition cal archives by ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REP: ${{ inputs.repetition }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          prefix="v37-r$REP-cal-"
+          gh api --paginate "$api/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq ".artifacts[] | select(.name | startswith(\"$prefix\")) | [.id,.name,.digest] | @tsv" > "$RUNNER_TEMP/results.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/results.tsv")" -eq 12
+          while read -r id name digest; do
+            mkdir -p "worlds/$name"
+            gh api "$api/artifacts/$id/zip" > "$RUNNER_TEMP/result.zip"
+            echo "${digest#sha256:}  $RUNNER_TEMP/result.zip" | sha256sum --check --status
+            unzip -qo "$RUNNER_TEMP/result.zip" -d "worlds/$name"
+          done < "$RUNNER_TEMP/results.tsv"
+          test "$(find worlds -name cal.json | wc -l)" -eq 12
+      - run: python -u -m ss7lab.v37_repeated_validation --repetition ${{ inputs.repetition }} --mode calibrate --input worlds --out calibration
+      - uses: actions/upload-artifact@v4
+        id: cut
+        with:
+          name: v37-r${{ inputs.repetition }}-role-cut
+          path: calibration/
+          if-no-files-found: error
+          retention-days: 90
+  test:
+    needs: calibrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include:
+          - {seed: 128201, condition: control}
+          - {seed: 128201, condition: combined}
+          - {seed: 128202, condition: control}
+          - {seed: 128202, condition: combined}
+          - {seed: 128203, condition: control}
+          - {seed: 128203, condition: combined}
+          - {seed: 128204, condition: control}
+          - {seed: 128204, condition: combined}
+          - {seed: 128205, condition: control}
+          - {seed: 128205, condition: combined}
+          - {seed: 128206, condition: control}
+          - {seed: 128206, condition: combined}
+          - {seed: 128207, condition: control}
+          - {seed: 128207, condition: combined}
+          - {seed: 128208, condition: control}
+          - {seed: 128208, condition: combined}
+          - {seed: 128209, condition: control}
+          - {seed: 128209, condition: combined}
+          - {seed: 128210, condition: control}
+          - {seed: 128210, condition: combined}
+          - {seed: 128211, condition: control}
+          - {seed: 128211, condition: combined}
+          - {seed: 128212, condition: control}
+          - {seed: 128212, condition: combined}
+          - {seed: 128213, condition: control}
+          - {seed: 128213, condition: combined}
+          - {seed: 128214, condition: control}
+          - {seed: 128214, condition: combined}
+          - {seed: 128215, condition: control}
+          - {seed: 128215, condition: combined}
+          - {seed: 128216, condition: control}
+          - {seed: 128216, condition: combined}
+          - {seed: 128217, condition: control}
+          - {seed: 128217, condition: combined}
+          - {seed: 128218, condition: control}
+          - {seed: 128218, condition: combined}
+          - {seed: 128219, condition: control}
+          - {seed: 128219, condition: combined}
+          - {seed: 128220, condition: control}
+          - {seed: 128220, condition: combined}
+          - {seed: 128221, condition: control}
+          - {seed: 128221, condition: combined}
+          - {seed: 128222, condition: control}
+          - {seed: 128222, condition: combined}
+          - {seed: 128223, condition: control}
+          - {seed: 128223, condition: combined}
+          - {seed: 128224, condition: control}
+          - {seed: 128224, condition: combined}
+          - {seed: 128225, condition: control}
+          - {seed: 128225, condition: combined}
+          - {seed: 128226, condition: control}
+          - {seed: 128226, condition: combined}
+          - {seed: 128227, condition: control}
+          - {seed: 128227, condition: combined}
+          - {seed: 128228, condition: control}
+          - {seed: 128228, condition: combined}
+          - {seed: 128229, condition: control}
+          - {seed: 128229, condition: combined}
+          - {seed: 128230, condition: control}
+          - {seed: 128230, condition: combined}
+          - {seed: 128231, condition: control}
+          - {seed: 128231, condition: combined}
+          - {seed: 128232, condition: control}
+          - {seed: 128232, condition: combined}
+          - {seed: 128233, condition: control}
+          - {seed: 128233, condition: combined}
+          - {seed: 128234, condition: control}
+          - {seed: 128234, condition: combined}
+          - {seed: 128235, condition: control}
+          - {seed: 128235, condition: combined}
+          - {seed: 128236, condition: control}
+          - {seed: 128236, condition: combined}
+          - {seed: 128237, condition: control}
+          - {seed: 128237, condition: combined}
+          - {seed: 128238, condition: control}
+          - {seed: 128238, condition: combined}
+          - {seed: 128239, condition: control}
+          - {seed: 128239, condition: combined}
+          - {seed: 128240, condition: control}
+          - {seed: 128240, condition: combined}
+          - {seed: 128241, condition: control}
+          - {seed: 128241, condition: combined}
+          - {seed: 128242, condition: control}
+          - {seed: 128242, condition: combined}
+          - {seed: 128243, condition: control}
+          - {seed: 128243, condition: combined}
+          - {seed: 128244, condition: control}
+          - {seed: 128244, condition: combined}
+          - {seed: 128245, condition: control}
+          - {seed: 128245, condition: combined}
+          - {seed: 128246, condition: control}
+          - {seed: 128246, condition: combined}
+          - {seed: 128247, condition: control}
+          - {seed: 128247, condition: combined}
+          - {seed: 128248, condition: control}
+          - {seed: 128248, condition: combined}
+          - {seed: 128249, condition: control}
+          - {seed: 128249, condition: combined}
+          - {seed: 128250, condition: control}
+          - {seed: 128250, condition: combined}
+          - {seed: 128251, condition: control}
+          - {seed: 128251, condition: combined}
+          - {seed: 128252, condition: control}
+          - {seed: 128252, condition: combined}
+          - {seed: 128253, condition: control}
+          - {seed: 128253, condition: combined}
+          - {seed: 128254, condition: control}
+          - {seed: 128254, condition: combined}
+          - {seed: 128255, condition: control}
+          - {seed: 128255, condition: combined}
+          - {seed: 128256, condition: control}
+          - {seed: 128256, condition: combined}
+          - {seed: 128257, condition: control}
+          - {seed: 128257, condition: combined}
+          - {seed: 128258, condition: control}
+          - {seed: 128258, condition: combined}
+          - {seed: 128259, condition: control}
+          - {seed: 128259, condition: combined}
+          - {seed: 128260, condition: control}
+          - {seed: 128260, condition: combined}
+          - {seed: 128261, condition: control}
+          - {seed: 128261, condition: combined}
+          - {seed: 128262, condition: control}
+          - {seed: 128262, condition: combined}
+          - {seed: 128263, condition: control}
+          - {seed: 128263, condition: combined}
+          - {seed: 128264, condition: control}
+          - {seed: 128264, condition: combined}
+          - {seed: 128265, condition: control}
+          - {seed: 128265, condition: combined}
+          - {seed: 128266, condition: control}
+          - {seed: 128266, condition: combined}
+          - {seed: 128267, condition: combined}
+          - {seed: 128268, condition: combined}
+          - {seed: 128269, condition: combined}
+          - {seed: 128270, condition: combined}
+          - {seed: 128271, condition: combined}
+          - {seed: 128272, condition: combined}
+          - {seed: 128273, condition: combined}
+          - {seed: 128274, condition: combined}
+          - {seed: 128275, condition: combined}
+          - {seed: 128276, condition: combined}
+          - {seed: 128277, condition: combined}
+          - {seed: 128278, condition: combined}
+          - {seed: 128279, condition: combined}
+          - {seed: 128280, condition: combined}
+          - {seed: 128281, condition: combined}
+          - {seed: 128282, condition: combined}
+          - {seed: 128283, condition: combined}
+          - {seed: 128284, condition: combined}
+          - {seed: 128285, condition: combined}
+          - {seed: 128286, condition: combined}
+          - {seed: 128287, condition: combined}
+          - {seed: 128288, condition: combined}
+          - {seed: 128289, condition: combined}
+          - {seed: 128290, condition: combined}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47393128882
+          artifact-ids: '15875710525'
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47380905403
+          artifact-ids: '15864100892'
+          merge-multiple: true
+          path: evidence
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47501590803
+          artifact-ids: '15924308967'
+          merge-multiple: true
+          path: previous
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47504997955
+          artifact-ids: '15926760678'
+          merge-multiple: true
+          path: calibration
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47654410335
+          artifact-ids: '15989642181'
+          merge-multiple: true
+          path: package
+      - run: python -u -m ss7lab.v37_repeated_validation --repetition ${{ inputs.repetition }} --mode generate --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --out raw
+      - run: python -u -m ss7lab.v37_repeated_validation --repetition ${{ inputs.repetition }} --mode prepare --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --raw raw --full full --off off --models frozen --evidence evidence --previous previous --calibration calibration
+      - name: Fetch repetition-specific calibrated cutoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.calibrate.outputs.artifact_id }}
+          DIGEST: ${{ needs.calibrate.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_ID" && test -n "$DIGEST"
+          mkdir -p role-cut
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/cut.zip"
+          echo "${DIGEST#sha256:}  $RUNNER_TEMP/cut.zip" | sha256sum --check --status
+          unzip -qo "$RUNNER_TEMP/cut.zip" -d role-cut
+          test -s role-cut/cut.json
+      - run: python -u -m ss7lab.v37_repeated_validation --repetition ${{ inputs.repetition }} --mode evaluate --seed ${{ matrix.seed }} --condition ${{ matrix.condition }} --raw raw --full full --off off --package package --calibration role-cut --out result
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v37-r${{ inputs.repetition }}-result-${{ matrix.seed }}-${{ matrix.condition }}
+          path: result/
+          if-no-files-found: error
+          retention-days: 90
+  aggregate:
+    needs: [test, calibrate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - name: Fetch all 156 repetition result archives by ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REP: ${{ inputs.repetition }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          prefix="v37-r$REP-result-"
+          gh api --paginate "$api/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq ".artifacts[] | select(.name | startswith(\"$prefix\")) | [.id,.name,.digest] | @tsv" > "$RUNNER_TEMP/results.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/results.tsv")" -eq 156
+          while read -r id name digest; do
+            mkdir -p "worlds/$name"
+            gh api "$api/artifacts/$id/zip" > "$RUNNER_TEMP/result.zip"
+            echo "${digest#sha256:}  $RUNNER_TEMP/result.zip" | sha256sum --check --status
+            unzip -qo "$RUNNER_TEMP/result.zip" -d "worlds/$name"
+          done < "$RUNNER_TEMP/results.tsv"
+          test "$(find worlds -name result.json | wc -l)" -eq 156
+      - name: Fetch repetition-specific calibrated cutoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.calibrate.outputs.artifact_id }}
+          DIGEST: ${{ needs.calibrate.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_ID" && test -n "$DIGEST"
+          mkdir -p role-cut
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/cut.zip"
+          echo "${DIGEST#sha256:}  $RUNNER_TEMP/cut.zip" | sha256sum --check --status
+          unzip -qo "$RUNNER_TEMP/cut.zip" -d role-cut
+          test -s role-cut/cut.json
+      - run: python -u -m ss7lab.v37_repeated_validation --repetition ${{ inputs.repetition }} --mode aggregate --input worlds --out results
+      - run: cp role-cut/cut.json results/role-cut.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v37-r${{ inputs.repetition }}-summary
+          path: results/
+          if-no-files-found: error
+          retention-days: 90

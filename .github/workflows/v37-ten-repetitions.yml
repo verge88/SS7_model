@@ -1,0 +1,66 @@
+name: SS7 V37 ten independent repetitions - 40320 model hours
+on:
+  push:
+    branches: [study/ss7-v37-ten-repetitions]
+    paths:
+      - '.github/workflows/v37-ten-repetitions.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt matplotlib openpyxl jinja2
+      - run: python -m unittest discover -s tests -p 'test_v37*py' -v
+      - run: python -m ss7lab.v37_repeated_plots --help
+  repeat:
+    needs: checks
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        repetition: [1,2,3,4,5,6,7,8,9,10]
+    uses: ./.github/workflows/v37-repeat-one.yml
+    with:
+      repetition: ${{ matrix.repetition }}
+  publication:
+    needs: repeat
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt matplotlib openpyxl jinja2
+      - name: Download all ten complete repetition summaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api --paginate "$api/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[] | select(.name | test("^v37-r([1-9]|10)-summary$")) | [.id,.name,.digest] | @tsv' > "$RUNNER_TEMP/summaries.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/summaries.tsv")" -eq 10
+          while read -r id name digest; do
+            rep="${name#v37-r}"; rep="${rep%-summary}"
+            dest="package/repetitions/rep-$rep"
+            mkdir -p "$dest"
+            gh api "$api/artifacts/$id/zip" > "$RUNNER_TEMP/summary.zip"
+            echo "${digest#sha256:}  $RUNNER_TEMP/summary.zip" | sha256sum --check --status
+            unzip -qo "$RUNNER_TEMP/summary.zip" -d "$dest"
+          done < "$RUNNER_TEMP/summaries.tsv"
+          test "$(find package/repetitions -name repetition.json | wc -l)" -eq 10
+      - run: python -u -m ss7lab.v37_repeated_plots --input package/repetitions --out package
+      - run: cp docs/v37-ten-repetitions.md package/ && git rev-parse HEAD > package/source-commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SS7-V37-ten-repetitions-publication
+          path: package/
+          if-no-files-found: error
+          retention-days: 90
