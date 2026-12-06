@@ -362,7 +362,7 @@ def load_models(root,m,flatref):
     b={};hh={"old":oh}
     for stage in STAGES:
         k=str(stage);p=root/f"v37-model-{stage}";tr=json.loads((p/"training.json").read_text())
-        assert tr["train"]==list(FIT_SEEDS) and tr["dev"]==list(DEV) and r["cert"]==list(CERT) and tr["cal"]==list(CAL) and tr["cert"]==list(CERT) and tr["test"]==list(TEST)
+        assert tr["train"]==list(FIT_SEEDS) and tr["dev"]==list(DEV) and tr["cal"]==list(CAL) and tr["cert"]==list(CERT) and tr["test"]==list(TEST)
         assert tr["capacity"]==stage and tr["old_hashes"]==oh and tr["columns"]==m["columns"]
         assert tr["hashes"]==m["hashes"] and tr["v20_calibration_hash"]==m["calibration_hash"]
         assert tr["model_hash"]==V9.sha(p/"model.joblib")
@@ -531,7 +531,7 @@ def calibrate(root,hierarchy,model,reference,refcal,prevcal,v28cal,flatref,out):
 def evaluate(path,s,c,hierarchy,model,cal,reference,refcal,prevcal,v28cal,flatref,out):
     d,m=load(path,s,c);b,p36,p35,p34,p33,old,flat,mhash=load_models(hierarchy,m,flatref)
     cp=cal/"calibration.json";r=json.loads(cp.read_text())
-    assert r["model_hashes"]==mhash and r["test"]==list(TEST) and r["cal"]==list(CAL) and r["dev"]==list(DEV)
+    assert r["model_hashes"]==mhash and r["test"]==list(TEST) and r["cal"]==list(CAL) and r["dev"]==list(DEV) and r["cert"]==list(CERT)
     ref,prior,typed,hashes=V30.frozen(d,m,model,reference,refcal,prevcal,v28cal);assert hashes==r["frozen_hashes"]
     ys=labels(d);normal=~ys["any"];support=V28.supported(d);policy=d.policy_warning.to_numpy(bool);ev=V34.evidence(d);protect=V34.protected(d)
     x=d[m["columns"]].to_numpy(np.float32)
@@ -653,7 +653,7 @@ def aggregate(root,out):
                 k=budget+"_"+str(capacity)+"_cal_"
                 pairs.extend([("trial_vs_flat",k+"trial",k+"flat"),("selected_vs_flat",k+"selected",k+"flat"),("economy_vs_flat",k+"economy",k+"flat")])
                 for mode in ("base","rescue","veto"):pairs.append(("ablation_"+mode,k+"trial",budget+"_"+str(capacity)+"_ablate_"+mode))
-                pairs.extend([("vs_v23a",k+"trial","v23a"),("vs_v28",k+"trial","v28"),("vs_v36",k+"trial",("strict" if budget=="robust" else budget)+"_"+str(capacity)+"_v35")])
+                pairs.extend([("vs_v23a",k+"trial","v23a"),("vs_v28",k+"trial","v28"),("vs_v36",k+"trial",budget+"_"+str(capacity)+"_v36")])
         for hyp,a,b in pairs:
             for h in metric:
                 x,n=arrays[a][h];y,ny=arrays[b][h];np.testing.assert_array_equal(n,ny)
