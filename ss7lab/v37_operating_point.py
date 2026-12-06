@@ -6,6 +6,7 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.ensemble import HistGradientBoostingClassifier
 
 from . import v37_diagnosis as diagnosis
 from . import v37_diagnosis_study as study
@@ -43,9 +44,47 @@ def accepted(frame, result, policy, histories=None):
     return gate & evidence
 
 
-def apply(frame, result, policy):
+def fit_ranker(root, frozen, bundle):
+    # Learn which provisional alarms are supported by the observed KIE/head
+    # scores. Calibration and verification worlds never enter fitting.
+    samples, targets = [], []
+    for seed in study.TRAIN:
+        _, d, result = read(root, frozen, bundle, seed)
+        ix = result.alarm
+        samples.append(d.loc[ix, diagnosis.FEATURES])
+        targets.append((d.attack.ne("normal") | d.fault.ne("none"))[ix])
+    x, y = pd.concat(samples), pd.concat(targets).to_numpy()
+    if not y.any() or y.all():
+        raise ValueError("Both classes of provisional alarms are required")
+    weights = np.where(y, .5 / y.sum(), .5 / (~y).sum()) * len(y)
+    return HistGradientBoostingClassifier(max_iter=70, max_leaf_nodes=7, min_samples_leaf=40,
+        l2_regularization=7, learning_rate=.07, early_stopping=False, random_state=126002
+        ).fit(x, y, sample_weight=weights)
+
+
+def support_score(d, result, ranker):
+    score = np.zeros(len(d))
+    ix = result.alarm.to_numpy(bool)
+    if ix.any():
+        score[ix] = ranker.predict_proba(d.loc[ix, diagnosis.FEATURES])[:, 1]
+    return score
+
+
+def score_cut(grouped):
+    # Choose the least restrictive strict cutoff satisfying each condition.
+    # Reserve 20% of the historical budget to allow for sampling variability.
+    cut = -1.
+    for normal_count, negatives in grouped.values():
+        budget = int(.8 * TARGET_FPR * normal_count)
+        values = np.asarray(negatives)
+        if len(values) > budget:
+            cut = max(cut, float(np.partition(values, len(values)-budget-1)[len(values)-budget-1]))
+    return cut
+
+
+def apply(frame, result, policy, ranker, cut):
     """Output one raw alarm per window and one independent shared cooldown per node."""
-    alarm = accepted(frame, result, policy)
+    alarm = accepted(frame, result, policy) & (support_score(frame, result, ranker) > cut)
     out = result.loc[:, (*diagnosis.ATTACKS, *diagnosis.FAULTS)].multiply(alarm, axis=0).astype(bool)
     out["alarm"] = alarm
     out["notice"] = v37.V21.notify(frame, v37.V21.confirm(frame, alarm))
@@ -98,22 +137,33 @@ def read(root, frozen, bundle, seed):
     return cond, d, result
 
 
-def select(root, frozen, bundle):
-    rows = {p: {k: [] for k in v37.CONDITIONS} for p in OPTIONS}
+def select(root, frozen, bundle, ranker):
+    worlds = []
+    tails = {p: {c: [0, []] for c in v37.CONDITIONS} for p in OPTIONS}
     for seed in study.CAL:
         cond, d, result = read(root, frozen, bundle, seed)
         histories = {w: recent(d, result.alarm, w) for w in set(p[0] for p in OPTIONS) if w}
+        score = support_score(d, result, ranker)
+        normal = (d.attack.eq("normal") & d.fault.eq("none")).to_numpy()
+        gates = {}
         for p in OPTIONS:
-            al = accepted(d, result, p, histories)
-            notice = v37.V21.notify(d, v37.V21.confirm(d, al))
-            rows[p][cond].append(measures(d, al, notice))
+            gates[p] = accepted(d, result, p, histories)
+            tails[p][cond][0] += int(normal.sum())
+            tails[p][cond][1].extend(score[normal & gates[p]])
+        cols = [*diagnosis.KEYS, "attack", "fault", "episode", "fault_episode"]
+        worlds.append((cond, d[cols].copy(), score, gates))
+    cuts = {p: score_cut(tails[p]) for p in OPTIONS}
+    rows = {p: {c: [] for c in v37.CONDITIONS} for p in OPTIONS}
+    for cond, d, score, gates in worlds:
+        for p in OPTIONS:
+            alarm = gates[p] & (score > cuts[p])
+            notices = v37.V21.notify(d, v37.V21.confirm(d, alarm))
+            rows[p][cond].append(measures(d, alarm, notices))
     pooled = {p: {c: sum_rows(rr) for c,rr in conditions.items()} for p,conditions in rows.items()}
-    feasible = [p for p,conditions in pooled.items() if all(
-        r["fp"] / r["normal"] <= TARGET_FPR for r in conditions.values())]
-    if not feasible:
-        raise ValueError("No operating point meets the prespecified CAL FPR in both conditions")
-    selected = max(feasible, key=lambda p: criterion(pooled[p]))
-    return selected, [{"policy":p,"counts":pooled[p],"eligible":p in feasible} for p in OPTIONS]
+    for conditions in pooled.values():
+        assert all(r["fp"]/r["normal"] <= TARGET_FPR for r in conditions.values())
+    chosen = max(OPTIONS, key=lambda p: criterion(pooled[p]))
+    return chosen, cuts[chosen], [{"policy":p,"counts":pooled[p],"cut":cuts[p]} for p in OPTIONS]
 
 
 def main():
@@ -125,16 +175,18 @@ def main():
     bundle = joblib.load(root / "diagnosis" / "diagnosis.joblib")
     assert frozen.hashes == bundle["hashes"] and frozen.params == bundle["gate_params"]
     assert not set(v37.CERT) & set((*bundle["train"], *bundle["calibration"], *v37.TEST))
-    policy, calibration = select(root / "worlds", frozen, bundle)
+    ranker = fit_ranker(root / "worlds", frozen, bundle)
+    policy, cut, calibration = select(root / "worlds", frozen, bundle, ranker)
     out = root / "results"
     out.mkdir(exist_ok=True)
-    (out / "operating_point.json").write_text(json.dumps(dict(policy=policy, target=TARGET_FPR,
+    joblib.dump(dict(ranker=ranker, policy=policy, cut=cut, diagnosis=bundle), out / "incident-detector.joblib", compress=3)
+    (out / "operating_point.json").write_text(json.dumps(dict(policy=policy, cut=cut, target=TARGET_FPR,
         train=bundle["train"], cal=study.CAL, cert=v37.CERT, calibration=calibration), indent=2))
-    print("LOCKED", policy, flush=True)
+    print("LOCKED", policy, cut, flush=True)
     rows = []
     for seed in v37.CERT:
         cond, d, res = read(root / "worlds", frozen, bundle, seed)
-        pred = apply(d, res, policy)
+        pred = apply(d, res, policy, ranker, cut)
         typed = []
         for h in (*diagnosis.ATTACKS,*diagnosis.FAULTS):
             is_attack = h in diagnosis.ATTACKS
