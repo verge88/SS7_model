@@ -101,7 +101,7 @@ def criterion(metrics):
     def worst(num, den):
         return min(row[num] / row[den] for row in metrics.values())
     return (worst("compromise_hit","compromise_total"), worst("attack_hit","attack_total"),
-            worst("fault_tp","fault_total"), -sum(row["fp"] for row in metrics.values()))
+            worst("fault_tp","fault_windows"), -sum(row["fp"] for row in metrics.values()))
 
 
 def measures(d, alarm, notice):
@@ -109,7 +109,7 @@ def measures(d, alarm, notice):
     f = d.fault.ne("none")
     positive = a | f
     c = study.counts(positive, alarm)
-    c.update(normal=int((~positive).sum()), fault_total=int(f.sum()), fault_tp=int((f & alarm).sum()),
+    c.update(normal=int((~positive).sum()), fault_windows=int(f.sum()), fault_tp=int((f & alarm).sum()),
              normal_notices=int((~positive & notice).sum()))
     for label, mask in (("attack",a), ("compromise",d.attack.eq("compromise")), ("fault",f)):
         # Episode identifiers may repeat across families, so calculate per family.
