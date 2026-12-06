@@ -1,0 +1,84 @@
+name: SS7 V37 attack and technical fault diagnosis
+on:
+  push:
+    branches: [study/ss7-v37-incident-diagnosis]
+    paths:
+      - 'ss7lab/v37_diagnosis*.py'
+      - 'tests/test_v37_diagnosis.py'
+      - '.github/workflows/v37-diagnosis.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  paired-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p 'test_v37_diagnosis.py' -v
+      - run: python -m unittest discover -s tests -p 'test_v37_tail.py' -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47539399994
+          pattern: 'v31-model-180'
+          merge-multiple: false
+          path: models
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47627797681
+          pattern: 'v34-model-180'
+          merge-multiple: false
+          path: models
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47637545039
+          pattern: 'v37-model-180'
+          merge-multiple: false
+          path: models
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47637545039
+          pattern: 'v37-calibration'
+          merge-multiple: false
+          path: models
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47637545039
+          pattern: 'v37-cal-*'
+          merge-multiple: false
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47637545039
+          pattern: 'v37-test-*'
+          merge-multiple: false
+          path: worlds
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47637545039
+          pattern: 'v37-result-1252*'
+          merge-multiple: false
+          path: reference
+      - run: python -u -m ss7lab.v37_diagnosis_study --models models --worlds worlds --reference reference --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v37-incident-diagnosis
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
