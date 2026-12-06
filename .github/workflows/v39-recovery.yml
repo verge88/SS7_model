@@ -34,174 +34,52 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r requirements.txt
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15986150072'
-          merge-multiple: true
-          path: worlds/v38-cal-126101-control
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985527281'
-          merge-multiple: true
-          path: worlds/v38-cal-126102-control
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985272997'
-          merge-multiple: true
-          path: worlds/v38-cal-126103-control
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985493553'
-          merge-multiple: true
-          path: worlds/v38-cal-126104-control
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15984974456'
-          merge-multiple: true
-          path: worlds/v38-cal-126105-control
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985497317'
-          merge-multiple: true
-          path: worlds/v38-cal-126106-control
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985447545'
-          merge-multiple: true
-          path: worlds/v38-cal-126107-control
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985343921'
-          merge-multiple: true
-          path: worlds/v38-cal-126108-control
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15986260150'
-          merge-multiple: true
-          path: worlds/v38-cal-126109-control
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985358950'
-          merge-multiple: true
-          path: worlds/v38-cal-126110-control
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985591964'
-          merge-multiple: true
-          path: worlds/v38-cal-126111-control
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985588365'
-          merge-multiple: true
-          path: worlds/v38-cal-126112-control
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985359350'
-          merge-multiple: true
-          path: worlds/v38-cal-126113-combined
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15986220034'
-          merge-multiple: true
-          path: worlds/v38-cal-126114-combined
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985946785'
-          merge-multiple: true
-          path: worlds/v38-cal-126115-combined
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985727827'
-          merge-multiple: true
-          path: worlds/v38-cal-126116-combined
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985243330'
-          merge-multiple: true
-          path: worlds/v38-cal-126117-combined
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985738633'
-          merge-multiple: true
-          path: worlds/v38-cal-126118-combined
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985624155'
-          merge-multiple: true
-          path: worlds/v38-cal-126119-combined
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985384861'
-          merge-multiple: true
-          path: worlds/v38-cal-126120-combined
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985359968'
-          merge-multiple: true
-          path: worlds/v38-cal-126121-combined
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15986011830'
-          merge-multiple: true
-          path: worlds/v38-cal-126122-combined
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985648612'
-          merge-multiple: true
-          path: worlds/v38-cal-126123-combined
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47644747896
-          artifact-ids: '15985074394'
-          merge-multiple: true
-          path: worlds/v38-cal-126124-combined
+      - name: Download DEV worlds via direct artifact REST endpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          while read -r id name digest; do
+            dest="worlds/$name"
+            mkdir -p "$dest"
+            curl --fail --silent --show-error --location --retry 4 --retry-all-errors --connect-timeout 30 --max-time 300 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/$id/zip" \
+              -o "$tmp/$id.zip"
+            echo "$digest  $tmp/$id.zip" | sha256sum --check
+            unzip -q "$tmp/$id.zip" -d "$dest"
+            test -s "$dest/manifest.json"
+            rm "$tmp/$id.zip"
+          done <<'ARTIFACTS'
+          15986150072 v38-cal-126101-control 02ef0efff1d09a8bf2dc0774640ff6e0c5696ab182b6bca4822f40e3f4a148a1
+          15985527281 v38-cal-126102-control b67321e23a4a774505bbc973b666d96af4b8fa9e54e41727ace4b60766987b12
+          15985272997 v38-cal-126103-control 52a040be9172ec3a296fcb1e961a2437e6aedb5b71971d0d211025ba08746a18
+          15985493553 v38-cal-126104-control 0e5977e68bce5a8c1b205b98454fed9ac5a17389542d8bd10187bd4c1f225861
+          15984974456 v38-cal-126105-control c0277f1d91eb460a7d90b6ca58ea861270939330293188c074bb275f2ba16f9b
+          15985497317 v38-cal-126106-control c6412842dc8595bb827d0b2cafbc31fda1e384299e8063b3e893c1bbf2ebaba0
+          15985447545 v38-cal-126107-control dbabeaa3249089f1b49cbd87a2a23da196e0cf7a2e49e860d114a44f4e2d17b1
+          15985343921 v38-cal-126108-control 94df6702adf645b7c66c44d7f07c706b70de19086de0c5706e6ce9fe99f35429
+          15986260150 v38-cal-126109-control db7bcc5b360e781a05e9d91050ed8d17ad37f8f5e7bb359a15e56f2078d732ba
+          15985358950 v38-cal-126110-control 5bffbb60fd49aeacf598fed35665ea4728d071040a8516504828dfe83ac43f37
+          15985591964 v38-cal-126111-control 4afa04523f1e1e88be80ab60afc9390b6886985f8432d9f89b83366332353dea
+          15985588365 v38-cal-126112-control c18e6a8bfa4ee654e41720f88d823a9be0a97cef5a47da3484e37cf01edec4e2
+          15985359350 v38-cal-126113-combined 8d49ac5dfd59b84575223fa4fb5e456a41424dd2849c9fe8ee40ee66842726aa
+          15986220034 v38-cal-126114-combined 8840499db320c84d2985e2a44faf083a9776c292d6c39d1fee9e2ee53e8ad94e
+          15985946785 v38-cal-126115-combined 8b187b6a7c0064ec5173b4bc1c42b4a62cbb2163fede56f29f0751d2837a79fd
+          15985727827 v38-cal-126116-combined 4de417021036b4ca6c99e97fab1df09928a3fc4a7bc88668156eba1de8f05530
+          15985243330 v38-cal-126117-combined e639c3f2aa5d847dfc024f23c8d295d85c85e767d3f3567679ee71c2b4f58cc6
+          15985738633 v38-cal-126118-combined 5aaa2b35034b72c6d67cd3a424a8703f2cb2e7275dbf997bdbdb230e82e03a21
+          15985624155 v38-cal-126119-combined e918f6ccc35c77222a9ac1dd1508129cddcabdbcaef0f48a07bebb459a5f9905
+          15985384861 v38-cal-126120-combined 54b618e5f7f854487736d470a5fd1f3658d15d43281d0bbc36f15fedd388f3ac
+          15985359968 v38-cal-126121-combined 3872f0b7969f7f5cac31ed4fb4ad790f0d9fa08b0c705a2537b3691a5b8807a0
+          15986011830 v38-cal-126122-combined f5c877a8db16d48d6d747a8f7ff79d258d52954800390a8aa704d6129e075ead
+          15985648612 v38-cal-126123-combined 9b852a450db7df7aeacecfdf928d31d43323189e31d65cba27eb819b711a1af6
+          15985074394 v38-cal-126124-combined f95675a39a46ea6d4c6918f42e18d470d062691908ee991436d22ab63c71a2e2
+          ARTIFACTS
+          test "$(find worlds -name manifest.json | wc -l)" -eq 24
       - run: python -u -m ss7lab.v39_attribution --mode fit --input worlds --out attribution
       - uses: actions/upload-artifact@v4
         with:
