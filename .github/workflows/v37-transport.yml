@@ -1,0 +1,56 @@
+name: SS7 V37 hierarchical and centralized KIE transport under faults
+on:
+  push:
+    branches: [study/ss7-v37-incident-diagnosis]
+    paths: ['ss7lab/v37_transport_comparison.py', 'ss7lab/flat_monitor.py', '.github/workflows/v37-transport.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [125201, 125202, 125203, 125204, 125205, 125206]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -u -m ss7lab.v37_transport_comparison --seed ${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v37-transport-${{ matrix.seed }}
+          path: result/
+          retention-days: 90
+  summary:
+    needs: compare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'v37-transport-*'
+          path: pairs
+      - run: |
+          python - <<'PY'
+          import json, pathlib
+          pairs = [json.loads(p.read_text()) for p in sorted(pathlib.Path("pairs").glob("*/transport.json"))]
+          assert [p["seed"] for p in pairs] == list(range(125201,125207))
+          summary = {}
+          for metric in ("kie_wire_bytes","max_kie_util","probe_wire_bytes"):
+              h = [p["transport"]["hierarchical"][metric] for p in pairs]
+              f = [p["transport"]["flat"][metric] for p in pairs]
+              summary[metric] = {"hierarchical_mean":sum(h)/len(h), "flat_mean":sum(f)/len(f),
+                                 "reduction_percent":100*(1-sum(h)/sum(f)),
+                                 "paired_percent":[100*(1-a/b) for a,b in zip(h,f)]}
+          print("TRANSPORT_TOTAL",json.dumps(summary))
+          pathlib.Path("summary.json").write_text(json.dumps(dict(pairs=pairs,summary=summary),indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v37-transport-summary
+          path: summary.json
+          retention-days: 90

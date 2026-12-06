@@ -14,6 +14,7 @@ from sklearn.impute import SimpleImputer
 from . import expanded_multiseed as E
 from . import simulator as S
 from . import monitor as M
+from .flat_monitor import FlatMonitor
 from . import detectors as D
 from . import ml_baseline_benchmark as B
 from . import hybrid_cascade_benchmark as C
@@ -33,19 +34,6 @@ NOPROC="Hybrid HGB Local No Processor"
 HGBLOCAL="HGB Local"
 HGBFULL="HGB + KIE"
 NAMES=(FULL,FLAT,NOPEER,LOCAL,NOPROC,HGBLOCAL,HGBFULL)
-
-class FlatMonitor(M.Hierarchy):
-    """One direct collector at an existing STP; no regional relay.
-    Keep the KIE format/authentication and link transport exactly as before.
-    The collector's own observation uses a local (zero-hop) exchange.
-    Keep the same 5-ms final handoff to the coordinator as the full arm.
-    """
-    def poll(self,epoch,claimed):
-        self.fresh={};self.rtt={};self.local=claimed
-        m=self.e.topo.masters[(self.seed%100-1)%3]
-        for n in self.e.topo.monitored:
-            self.issued+=1
-            self.e.at(self.e.now+.002*n,self._request,n,m,epoch,claimed[n])
 
 class LocalMonitor(M.Hierarchy):
     """Same local measurements and report distortion, but no polling or KIE."""
