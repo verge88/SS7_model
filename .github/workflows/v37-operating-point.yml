@@ -1,0 +1,90 @@
+name: SS7 V37 dissertation operating point on held-out worlds
+on:
+  push:
+    branches: [study/ss7-v37-incident-diagnosis]
+    paths:
+      - 'ss7lab/v37_operating_point.py'
+      - 'tests/test_v37_operating_point.py'
+      - '.github/workflows/v37-operating-point.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  paired-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p 'test_v37_operating_point.py' -v
+      - run: python -m unittest discover -s tests -p 'test_v37_tail.py' -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47539399994
+          pattern: 'v31-model-180'
+          merge-multiple: false
+          path: models
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47627797681
+          pattern: 'v34-model-180'
+          merge-multiple: false
+          path: models
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47637545039
+          pattern: 'v37-model-180'
+          merge-multiple: false
+          path: models
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47637545039
+          pattern: 'v37-calibration'
+          merge-multiple: false
+          path: models
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47642865755
+          artifact-ids: '15984773039'
+          merge-multiple: true
+          path: diagnosis
+      - name: Fetch the calibration and held-out verification worlds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api --paginate "$api/runs/47637545039/artifacts?per_page=100" \
+            --jq '.artifacts[] | [.id,.name,.digest] | @tsv' > "$RUNNER_TEMP/v37-artifacts.tsv"
+          while read -r id name digest; do
+            case "$name" in
+              v37-cal-*|v37-cert-*) target="worlds/$name" ;;
+              *) continue ;;
+            esac
+            archive="$RUNNER_TEMP/v37-artifact.zip"
+            gh api "$api/artifacts/$id/zip" > "$archive"
+            echo "${digest#sha256:}  $archive" | sha256sum --check --status
+            mkdir -p "$target"
+            unzip -qo "$archive" -d "$target"
+          done < "$RUNNER_TEMP/v37-artifacts.tsv"
+          test "$(find worlds -name manifest.json | wc -l)" -eq 48
+      - run: python -u -m ss7lab.v37_operating_point
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v37-operating-point
+          path: results/
+          if-no-files-found: error
+          retention-days: 90
