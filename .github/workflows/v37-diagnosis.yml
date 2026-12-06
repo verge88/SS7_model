@@ -54,27 +54,28 @@ jobs:
           pattern: 'v37-calibration'
           merge-multiple: false
           path: models
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47637545039
-          pattern: 'v37-cal-*'
-          merge-multiple: false
-          path: worlds
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47637545039
-          pattern: 'v37-test-*'
-          merge-multiple: false
-          path: worlds
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47637545039
-          pattern: 'v37-result-1252*'
-          merge-multiple: false
-          path: reference
+      - name: Fetch all 48 prepared worlds and 24 reference summaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api --paginate "$api/runs/47637545039/artifacts?per_page=100" \
+            --jq '.artifacts[] | [.id,.name,.digest] | @tsv' > "$RUNNER_TEMP/v37-artifacts.tsv"
+          while read -r id name digest; do
+            case "$name" in
+              v37-cal-*|v37-test-*) target="worlds/$name" ;;
+              v37-result-1252*) target="reference/$name" ;;
+              *) continue ;;
+            esac
+            archive="$RUNNER_TEMP/v37-artifact.zip"
+            gh api "$api/artifacts/$id/zip" > "$archive"
+            echo "${digest#sha256:}  $archive" | sha256sum --check --status
+            mkdir -p "$target"
+            unzip -qo "$archive" -d "$target"
+          done < "$RUNNER_TEMP/v37-artifacts.tsv"
+          test "$(find worlds -name manifest.json | wc -l)" -eq 48
+          test "$(find reference -name summary.json | wc -l)" -eq 24
       - run: python -u -m ss7lab.v37_diagnosis_study --models models --worlds worlds --reference reference --out results
       - uses: actions/upload-artifact@v4
         with:
