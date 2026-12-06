@@ -41,7 +41,8 @@ def sustained_scores(frame, scores):
     """Minimum score across three adjacent observations of the same node."""
     valid = operational.confirm(frame[KEYS], np.ones(len(frame), dtype=bool))
     rolling = scores.rolling(3, min_periods=3).min()
-    return rolling.where(valid, -np.inf, axis=0)
+    rolling.loc[~valid, :] = -np.inf
+    return rolling
 
 
 def calibrate(frames):
