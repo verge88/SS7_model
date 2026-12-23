@@ -1,0 +1,47 @@
+name: Check paired confidence intervals
+on:
+  push:
+    branches: [study/continuity-verification-20261223]
+    paths: ['.github/workflows/paired-intervals.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  intervals:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46166958063
+          name: ss7-multiseed34-results
+          path: report-46166958063
+      - name: Validate and show archived pairs for 46166958063
+        run: |
+          python - <<'PY'
+          import csv, pathlib
+          table=pathlib.Path('report-46166958063/significance.csv')
+          with table.open(encoding='utf-8-sig') as f:
+              rows=list(csv.reader(f))
+          assert len(rows)>1 and all(len(r)==len(rows[0]) for r in rows)
+          for row in rows:
+              print('STAT',*row,sep='|')
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46182173793
+          name: ss7-architecture-ablation36
+          path: report-46182173793
+      - name: Validate and show archived pairs for 46182173793
+        run: |
+          python - <<'PY'
+          import csv, pathlib
+          table=pathlib.Path('report-46182173793/significance.csv')
+          with table.open(encoding='utf-8-sig') as f:
+              rows=list(csv.reader(f))
+          assert len(rows)>1 and all(len(r)==len(rows[0]) for r in rows)
+          for row in rows:
+              print('STAT',*row,sep='|')
+          PY
