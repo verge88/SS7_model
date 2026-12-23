@@ -1,0 +1,60 @@
+name: Paired SS7 service continuity replication
+on:
+  push:
+    branches: [study/continuity-verification-20261223]
+    paths: ['.github/workflows/verify-continuity.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy==2.3.5 scikit-learn==1.8.0
+      - run: python study_service_ml.py
+      - name: Check paired endpoints and show results
+        run: |
+          python - <<'PY'
+          import csv, statistics as st
+          def data(name):
+              with open('ml-results/'+name+'.csv') as f: return list(csv.DictReader(f))
+          runs=data('runs')
+          assert len(runs)==2240
+          idx={(int(r['seed']),r['capacity'],r['mode'],r['persistence']):r for r in runs}
+          assert len(idx)==len(runs)
+          for r in runs:
+              assert int(r['success'])+int(r['lost'])==int(r['offered'])==2880
+              assert abs(100*int(r['success'])/2880-float(r['Q_pct']))<1e-8
+          for z in data('summary'):
+              cap,m,k=[z[x] for x in ('capacity','mode','persistence')]
+              pairs=[(idx[i,cap,m,k],idx[i,cap,'poll_only',k]) for i in range(57301,57341)]
+              d=[100*(int(x['success'])-int(y['success']))/2880 for x,y in pairs]
+              assert abs(st.mean(d)-float(z['delta_vs_poll_only']))<1e-8
+              keys='Q_pct lost below95_s alert_any pre on_time alarm_s switch_s delta_vs_poll_only delta_vs_poll_only_lo delta_vs_poll_only_hi delta_vs_none delta_vs_none_lo delta_vs_none_hi'.split()
+              print('PAIR',cap,m,k,*[round(float(z[x]),6) if z[x] else '-' for x in keys],sum(v>0 for v in d),sum(v<0 for v in d))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paired-ss7-verification
+          path: ml-results/
+      - name: Check against archived original runs when available
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh run download 49298522438 -n ss7-service-ml -D original; then
+            cmp original/runs.csv ml-results/runs.csv
+            cmp original/summary.csv ml-results/summary.csv
+            echo "Both CSV files match the original run"
+          else
+            echo "::warning::Original artifact unavailable for byte comparison"
+          fi
