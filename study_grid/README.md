@@ -1,7 +1,7 @@
 # Paired service-continuity experiment, protocol frozen before evaluation
 
 Offline simulation only. Run from repository root with Python 3.11 and numpy 2.3.5.
-For each profile P, run python series.py P i for i=0..3, then python evaluate.py P.
+For each profile P, run PYTHONPATH=. python study_grid/series.py P i for i=0..3, then python study_grid/evaluate.py P.
 Each i is a disjoint shard. CSV output in out/. No test-based retuning.
 
 Independent seed blocks 62401–62412 CAL, 62413–62440 TEST. Full cross of
